@@ -20,7 +20,9 @@ pub struct AppState {
 ///
 /// Crates that provide nodes add one line here: `das_nodes::register(&mut registry);`
 pub fn build_registry() -> NodeRegistry {
-    NodeRegistry::with_builtins()
+    let mut registry = NodeRegistry::with_builtins();
+    das_nodes::register(&mut registry);
+    registry
 }
 
 impl AppState {

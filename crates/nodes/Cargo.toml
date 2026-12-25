@@ -9,5 +9,31 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# Every feature list here is deliberately minimal: the installer and idle-RAM budgets are tight.
 [dependencies]
 das-core = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "io-util"] }
+
+# Archives: deflate only, pure-Rust backend.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+
+# Images: five formats, no rayon.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+
+# HTTP: HTTP/1.1 over rustls with the ring provider and the OS certificate store.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# Recycle bin / trash.
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
+
+# Windows: job objects, to stop a program together with everything it started.
+[target.'cfg(windows)'.dependencies]
+win32job = "2.1"
+
+[dev-dependencies]
+tempfile = "3"

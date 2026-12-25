@@ -149,8 +149,19 @@ fn node_metadata_and_app_info_are_served() {
     let app = test_app();
     let types: Vec<NodeMeta> = app.invoke("list_node_types", json!({}));
     let ids: Vec<&str> = types.iter().map(|meta| meta.id.as_str()).collect();
+    assert!(ids.is_sorted(), "node types are served sorted by id");
+    // The built-in nodes of the engine ...
+    let builtin: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            ["logic.", "trigger.", "util."]
+                .iter()
+                .any(|ns| id.starts_with(ns))
+        })
+        .collect();
     assert_eq!(
-        ids,
+        builtin,
         [
             "logic.delay",
             "logic.filter",
@@ -161,10 +172,28 @@ fn node_metadata_and_app_info_are_served() {
             "util.log"
         ]
     );
+    // ... and the action nodes of `das-nodes`.
+    for id in [
+        "files.move",
+        "archive.extract",
+        "image.resize",
+        "http.request",
+        "script.shell",
+    ] {
+        assert!(ids.contains(&id), "{id} is registered");
+    }
 
     // The wire format is what the UI renders forms from: spot-check it.
     let raw = app.invoke_raw("list_node_types", json!({})).expect("ok");
-    let delay = &raw[0];
+    let find = |id: &str| {
+        let types = raw.as_array().expect("array");
+        types
+            .iter()
+            .find(|meta| meta["id"] == id)
+            .expect("node type")
+            .clone()
+    };
+    let delay = find("logic.delay");
     assert_eq!(delay["category"], "logic");
     assert_eq!(delay["behavior"], "action");
     assert_eq!(delay["config"][0]["key"], "duration");
@@ -176,12 +205,13 @@ fn node_metadata_and_app_info_are_served() {
         json!({ "value": "seconds", "label": "Seconds" })
     );
     assert_eq!(
-        raw[2]["outputs"][0],
+        find("logic.if")["outputs"][0],
         json!({ "id": "true", "label": "True" })
     );
 
     let info: AppInfo = app.invoke("app_info", json!({}));
-    assert_eq!(info.node_type_count, 7);
+    assert_eq!(info.node_type_count as usize, ids.len());
+    assert_eq!(ids.len(), 7 + 26);
     assert_eq!(info.schema_version, 1);
     assert_eq!(info.engine_version, crate::engine_version());
 }
