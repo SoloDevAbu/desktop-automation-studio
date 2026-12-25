@@ -1,7 +1,116 @@
 @import 'tailwindcss';
 
+/* Semantic colours, so components never spell out a light and a dark variant. */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-ok: var(--ok);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
+  --color-info: var(--info);
+}
+
+/* The theme follows the operating system. */
+:root {
+  color-scheme: light dark;
+  --bg: #f4f5f7;
+  --panel: #ffffff;
+  --raised: #eceef2;
+  --line: #d9dce3;
+  --fg: #171a21;
+  --muted: #5d6472;
+  --accent: #3b5bdb;
+  --accent-fg: #ffffff;
+  --ok: #1a7f4b;
+  --danger: #c92a2a;
+  --warn: #a15c00;
+  --info: #1c6fb8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101216;
+    --panel: #171a20;
+    --raised: #20242c;
+    --line: #2c313b;
+    --fg: #e7e9ee;
+    --muted: #979eac;
+    --accent: #7c93ff;
+    --accent-fg: #0b0d12;
+    --ok: #4cc38a;
+    --danger: #ff7b7b;
+    --warn: #f0b354;
+    --info: #6cb6ff;
+  }
+}
+
 html,
 body,
 #root {
   height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-line bg-panel px-2.5 text-[13px] font-medium whitespace-nowrap text-fg select-none hover:bg-raised disabled:cursor-default disabled:opacity-45 disabled:hover:bg-panel;
+  }
+  .btn-primary {
+    @apply border-transparent bg-accent text-accent-fg hover:bg-accent hover:brightness-110 disabled:hover:bg-accent;
+  }
+  .btn-danger {
+    @apply border-transparent bg-danger text-accent-fg hover:bg-danger hover:brightness-110;
+  }
+  .btn-ghost {
+    @apply border-transparent bg-transparent hover:bg-raised disabled:hover:bg-transparent;
+  }
+  .btn-icon {
+    @apply w-8 px-0;
+  }
+  .input {
+    @apply w-full rounded-md border border-line bg-bg px-2 py-1.5 text-[13px] text-fg placeholder:text-muted/70 focus:border-accent focus:outline-none aria-[invalid=true]:border-danger;
+  }
+  .mono {
+    font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 12px;
+  }
+}
+
+@keyframes das-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: das-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation-duration: 3s;
+  }
 }
