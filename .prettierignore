@@ -7,5 +7,6 @@ test-results
 pnpm-lock.yaml
 src-tauri/gen
 src-tauri/icons
+src/bindings
 # Markdown is left alone so docs-only PRs (which skip the frontend job) cannot break formatting.
 *.md
