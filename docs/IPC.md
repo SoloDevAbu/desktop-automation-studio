@@ -55,11 +55,63 @@ Arguments marked `?` may be omitted.
 | `run_workflow` | `id: string`, `payload?: JsonValue` | `string` (execution id) | Starts a manual run of the **stored** workflow (save first) and returns immediately. `payload` becomes `{{ trigger }}`. Rejects with `validation` (and `issues`) if the workflow cannot run. |
 | `cancel_execution` | `execution_id: string` | `boolean` | `false` if it is not running (any more). The run ends with status `cancelled`. |
 | `list_running_executions` | — | `RunningExecution[]` | What is running right now, oldest first. Use it to restore live state when a window opens. |
-| `list_executions` | `query?: ExecutionQuery` | `ExecutionSummary[]` | History, newest first. `query` filters by `workflow_id` / `status`; page with `limit` (default 50, max 500) and `before` (the last id of the previous page). |
+| `list_executions` | `query?: ExecutionQuery` | `ExecutionSummary[]` | History, newest first. `query` filters by `workflow_id`, `status`, a start-time range (`started_after` inclusive, `started_before` exclusive, both in ms) and `search` (full text, same rules as `search` below; blank means no filter); page with `limit` (default 50, max 500) and `before` (the last id of the previous page). |
 | `get_execution` | `execution_id: string` | `ExecutionDetail` | The execution, one `NodeRun` per node reached (in the order first reached) and its log. `not_found` if unknown or pruned. |
 | `delete_execution` | `execution_id: string` | `null` | `invalid` while it is still running. |
 | `clear_history` | `workflow_id?: string` | `number` | Deletes finished executions of one workflow, or of all. Returns how many. |
 | `search` | `query: string`, `limit?: number` | `SearchResults` | Full-text search. Workflows match on name, description, node names and node types; executions on workflow name, status, trigger and error texts. Every word must match as a prefix. Default limit 20 per kind. |
+
+### Templates
+
+Templates are JSON files in [`templates/`](../templates/README.md), compiled into the binary.
+
+| Command | Arguments | Returns | Notes |
+|---|---|---|---|
+| `list_templates` | — | `Template[]` | Every built-in template, sorted by category and name. `Template.workflow` is a complete document without an id, for previews. |
+| `create_from_template` | `template_id: string`, `name?: string` | `WorkflowSummary` | Stores a copy as a new, disabled workflow. `name` defaults to the template's name. `not_found` for an unknown template. |
+
+### Import and export
+
+These commands open a native file dialog on the calling window; the file is read and written in
+Rust. They resolve with `null` when the user cancels the dialog.
+
+| Command | Arguments | Returns | Notes |
+|---|---|---|---|
+| `export_workflow` | `id: string` | `string \| null` | Asks where to save, writes the [workflow file](#workflow-files) and returns its path. |
+| `import_workflow` | — | `ImportResult \| null` | Asks for a file and stores it as a new, disabled workflow with a new id. `invalid` with a readable message if the file is not a workflow file, was exported by a newer version, or is malformed. |
+| `pick_path` | `mode: PathMode`, `current?: string` | `string \| null` | A file dialog (`file`, `any`) or folder dialog (`directory`), starting near `current`. Used by the Browse button of `path` config fields. |
+
+`ImportResult.missing_node_types` lists node types the file uses that this build does not have.
+Such a workflow is still imported, as a draft: it opens in the editor but `validation` refuses to
+run it until those steps are replaced. `ImportResult.issues` holds every validation issue found.
+
+#### Workflow files
+
+```json
+{
+  "format": "desktop-automation-studio/workflow",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "workflow": { "name": "…", "description": "…", "nodes": [], "edges": [], "variables": {} }
+}
+```
+
+No workflow id, enabled state, timestamps or history are written. Import also accepts a bare
+workflow document (an object with `name` and `nodes`), ignores an `id` or `enabled` in it, and
+rejects files over 8 MiB, a different `format`, and a `schema_version` above the one this build
+writes.
+
+### Settings and storage
+
+| Command | Arguments | Returns | Notes |
+|---|---|---|---|
+| `get_settings` | — | `AppSettings` | The stored settings; currently the history `retention`. |
+| `set_retention` | `retention: RetentionPolicy` | `number` | Stores the policy, applies it at once and returns how many executions that removed. Each limit is a whole number ≥ 1 or `null` for "no limit"; `invalid` otherwise. |
+| `storage_info` | — | `StorageInfo` | The data folder, the database file, and history totals (`HistoryStats`: count, oldest start, database size). |
+| `open_data_folder` | — | `null` | Opens the data folder in the system file manager. |
+
+Settings live in the `settings` table of the database (one JSON value per key; the retention is
+`history.retention`). An unreadable value falls back to the default.
 
 ## Events
 
@@ -104,8 +156,10 @@ History is bounded, so some values are cut before they reach events and history:
   `{ "truncated": true, "size": <bytes>, "preview": "<first 2 KiB of the JSON>" }`.
 - At most 1000 log entries per execution; a final warning entry says the limit was reached. Log
   messages are cut at 4 KiB.
-- History keeps 30 days, 200 executions per workflow and 5000 in total (pruned at startup and as
-  executions finish).
+- History keeps 30 days, 200 executions per workflow and 5000 in total by default; `set_retention`
+  changes that. The per-workflow limit is applied as each execution finishes; the whole policy is
+  applied in the background at startup and every 6 hours after, and when it is changed. Running
+  executions are never pruned.
 
 ## Errors
 
@@ -119,7 +173,7 @@ type ErrorCode = 'not_found' | 'invalid' | 'validation' | 'storage';
 | `code` | Meaning |
 |---|---|
 | `not_found` | The workflow or execution does not exist. |
-| `invalid` | The request is malformed (blank name, newer format, deleting a running execution). |
+| `invalid` | The request is malformed (blank name, newer format, deleting a running execution, a file that cannot be imported, a retention limit of 0). |
 | `validation` | The workflow cannot run. `issues` lists why; each issue points at a `node_id`, `edge_id` and/or config `field`. |
 | `storage` | The database failed. `message` has the detail. |
 
@@ -140,6 +194,8 @@ The generated types, by purpose:
   `LogLevel`, `TriggerInfo`, `RunningExecution`.
 - **History**: `ExecutionSummary`, `ExecutionDetail`, `ExecutionQuery`, `WorkflowSummary`,
   `SearchResults`.
+- **Library and settings**: `Template`, `ImportResult`, `AppSettings`, `RetentionPolicy`,
+  `StorageInfo`, `HistoryStats`.
 - **Shell**: `AppInfo`, `CommandError`, `ErrorCode`.
 
 How the graph maps to the model:
