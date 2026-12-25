@@ -95,7 +95,7 @@ function EditorLayout() {
       <div className="flex min-h-0 flex-1">
         <Palette onAdd={addAtCentre} />
         <div className="flex min-w-0 flex-1 flex-col">
-          <div ref={canvas} className="relative min-h-0 flex-1">
+          <div ref={canvas} className="@container relative min-h-0 flex-1">
             <Canvas />
             {notice && (
               <p

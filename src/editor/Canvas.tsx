@@ -68,7 +68,7 @@ export function Canvas() {
     >
       <Background gap={16} />
       <Controls showInteractive={false} />
-      <MiniMap pannable zoomable className="max-lg:hidden" style={MINIMAP_STYLE} />
+      <MiniMap pannable zoomable className="@max-2xl:hidden" style={MINIMAP_STYLE} />
     </ReactFlow>
   );
 }
