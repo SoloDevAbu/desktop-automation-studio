@@ -1197,14 +1197,20 @@ mod tests {
         assert_eq!(read(&victim), "safe");
         assert_eq!(read(&dest.join("note (1).txt")), "from the archive");
 
-        // A dangling link looks like a free name; creating the file would create its target.
+        // A dangling link: creating a file at its path would create the link's target. The
+        // name counts as taken, with every policy.
         let dest = dir.path().join("dangling");
         fs::create_dir_all(&dest).expect("mkdir");
         let ghost = dir.path().join("ghost.txt");
         symlink(&ghost, dest.join("note.txt")).expect("symlink");
-        let err = extract_into(&dest, "rename").expect_err("refused");
-        assert!(err.to_string().contains("a link with that name"), "{err}");
+        extract_into(&dest, "rename").expect("extracts next to the link");
+        assert_eq!(read(&dest.join("note (1).txt")), "from the archive");
         assert!(!ghost.exists(), "the link's target was not created");
+        extract_into(&dest, "skip").expect("skips");
+        assert!(!ghost.exists());
+        extract_into(&dest, "overwrite").expect("replaces the link");
+        assert!(!ghost.exists());
+        assert_eq!(read(&dest.join("note.txt")), "from the archive");
 
         // A linked folder on the way: refused before any folder is created outside.
         fs::create_dir_all(&outside).expect("mkdir");
