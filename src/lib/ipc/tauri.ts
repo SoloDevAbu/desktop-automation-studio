@@ -41,6 +41,18 @@ export function createTauriBackend(): Backend {
     clearHistory: (workflowId) => call('clear_history', { workflow_id: workflowId }),
     search: (query, limit) => call('search', { query, limit }),
 
+    listTemplates: () => call('list_templates'),
+    createFromTemplate: (templateId, name) =>
+      call('create_from_template', { template_id: templateId, name }),
+    exportWorkflow: (id) => call('export_workflow', { id }),
+    importWorkflow: () => call('import_workflow'),
+    pickPath: (mode, current) => call('pick_path', { mode, current }),
+
+    getSettings: () => call('get_settings'),
+    setRetention: (retention) => call('set_retention', { retention }),
+    storageInfo: () => call('storage_info'),
+    openDataFolder: () => callVoid('open_data_folder'),
+
     onExecutionEvent: (handler) =>
       listen<ExecutionEvent>(EXECUTION_EVENT, (event) => handler(event.payload)),
   };

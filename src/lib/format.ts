@@ -28,6 +28,28 @@ export function formatClock(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString(undefined, { hour12: false });
 }
 
+/** `14 Mar 2026, 09:05:12` in the user's locale. */
+export function formatDateTime(timestamp: number): string {
+  return new Date(timestamp).toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+    hour12: false,
+  });
+}
+
+/** `512 B`, `1.5 KB`, `64 KB`, `2.3 MB`. */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
 /** Turns an id such as `set_variable` or a category such as `network` into a label. */
 export function titleCase(value: string): string {
   const text = value.replace(/[_-]+/g, ' ');

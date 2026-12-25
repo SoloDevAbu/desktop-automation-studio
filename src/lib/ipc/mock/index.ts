@@ -9,6 +9,9 @@ import type {
   NodeMeta,
   NodeRun,
   NodeStatus,
+  PathMode,
+  RetentionPolicy,
+  Template,
   ValidationIssue,
   Workflow,
   WorkflowSummary,
@@ -18,11 +21,23 @@ import { downstreamNodeIds, topologicalOrder } from '../../graph.ts';
 import type { Backend, ExecutionEventHandler } from '../backend.ts';
 import { IpcError } from '../errors.ts';
 import { evaluate, renderDeep, syntaxError } from './expr.ts';
+import {
+  MOCK_VERSION,
+  SCHEMA_VERSION,
+  browserFiles,
+  exportFileName,
+  exportText,
+  loadTemplates,
+  parseImport,
+} from './library.ts';
+import type { FileAccess } from './library.ts';
 import type { Scope } from './expr.ts';
 import { MOCK_NODE_TYPES, SIMULATORS } from './nodeTypes.ts';
 import type { SimResult } from './nodeTypes.ts';
 
 export { MOCK_NODE_TYPES } from './nodeTypes.ts';
+export { EXPORT_FORMAT } from './library.ts';
+export type { FileAccess } from './library.ts';
 
 export interface MockOptions {
   /** Where workflows are kept between page loads. `null` keeps everything in memory. */
@@ -31,11 +46,21 @@ export interface MockOptions {
   /** How long each simulated node takes, in milliseconds. */
   stepMs?: number;
   now?: () => number;
+  /** Saving and opening files. Defaults to a download and a file input. */
+  files?: FileAccess;
+  /** Stands in for the native path dialog, which a browser does not have. */
+  pickPath?: (mode: PathMode, current?: string) => Promise<string | null>;
 }
 
 const STORAGE_KEY = 'das.mock.workflows.v1';
-const SCHEMA_VERSION = 1;
+const SETTINGS_KEY = 'das.mock.settings.v1';
 const HISTORY_LIMIT = 200;
+const DAY_MS = 86_400_000;
+const DEFAULT_RETENTION: RetentionPolicy = {
+  max_age_days: 30,
+  max_per_workflow: 200,
+  max_total: 5000,
+};
 
 interface StoredWorkflow {
   workflow: Workflow;
@@ -76,12 +101,23 @@ export function createMockBackend(options: MockOptions = {}): Backend {
   const stepMs = options.stepMs ?? 150;
   const now = options.now ?? Date.now;
   const storage = options.storage ?? null;
+  const files = options.files ?? browserFiles;
 
   const workflows = new Map<string, StoredWorkflow>();
   const history: ExecutionDetail[] = [];
   const running = new Map<string, Run>();
   const listeners = new Set<ExecutionEventHandler>();
   let counter = 0;
+  let retention = DEFAULT_RETENTION;
+
+  try {
+    const saved = JSON.parse(storage?.getItem(SETTINGS_KEY) ?? 'null') as {
+      retention?: RetentionPolicy;
+    } | null;
+    if (saved?.retention) retention = saved.retention;
+  } catch {
+    // Keep the defaults.
+  }
 
   try {
     const saved = JSON.parse(storage?.getItem(STORAGE_KEY) ?? '[]') as StoredWorkflow[];
@@ -96,6 +132,26 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     } catch {
       // Quota or privacy mode: the mock simply stays in memory.
     }
+  }
+
+  /** Applies the retention policy to finished executions. Returns how many it removed. */
+  function prune(): number {
+    const before = history.length;
+    const cutoff = retention.max_age_days === null ? null : now() - retention.max_age_days * DAY_MS;
+    const perWorkflow = new Map<string, number>();
+    let total = 0;
+    // `history` is newest first, so counting from the front keeps the newest.
+    const kept = history.filter(({ execution }) => {
+      const seen = (perWorkflow.get(execution.workflow_id) ?? 0) + 1;
+      perWorkflow.set(execution.workflow_id, seen);
+      total += 1;
+      if (running.has(execution.id)) return true;
+      if (cutoff !== null && execution.started_at < cutoff) return false;
+      if (retention.max_per_workflow !== null && seen > retention.max_per_workflow) return false;
+      return retention.max_total === null || total <= retention.max_total;
+    });
+    history.splice(0, history.length, ...kept);
+    return before - history.length;
   }
 
   function newId(prefix: string): string {
@@ -519,6 +575,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     execution.duration_ms = execution.ended_at - execution.started_at;
     execution.error = error;
     running.delete(execution.id);
+    prune();
     emit({
       type: 'execution_finished',
       execution_id: execution.id,
@@ -536,6 +593,18 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     return detail;
   }
 
+  /** What the history index holds for one execution: names, status, trigger and error texts. */
+  function searchText(executionId: string): string {
+    const { execution, nodes } = findExecution(executionId);
+    return [
+      execution.workflow_name,
+      execution.status,
+      execution.trigger_kind,
+      execution.error ?? '',
+      ...nodes.flatMap((node) => [node.node_name, node.error ?? '']),
+    ].join(' ');
+  }
+
   function matches(text: string, query: string): boolean {
     const words = text.toLowerCase().split(/[^a-z0-9]+/);
     return query
@@ -545,13 +614,25 @@ export function createMockBackend(options: MockOptions = {}): Backend {
       .every((term) => words.some((word) => word.startsWith(term)));
   }
 
+  let templateCache: Template[] | null = null;
+  const templates = (): Template[] => (templateCache ??= loadTemplates());
+
+  /** Stores a workflow that has no id yet (a template or an import) as a new, disabled one. */
+  function store(input: Workflow): Workflow {
+    const workflow: Workflow = { ...input, id: newId('wf'), enabled: false };
+    const timestamp = now();
+    workflows.set(workflow.id, { workflow, created_at: timestamp, updated_at: timestamp });
+    persist();
+    return workflow;
+  }
+
   // --- commands ---------------------------------------------------------------------------------
 
   // `async` on every command turns a thrown `IpcError` into a rejection, like `invoke` does.
   return {
     listNodeTypes: async () => clone(nodeTypes),
     appInfo: async () => ({
-      version: '0.1.0-mock',
+      version: MOCK_VERSION,
       engine_version: 'mock',
       schema_version: SCHEMA_VERSION,
       node_type_count: nodeTypes.length,
@@ -687,6 +768,14 @@ export function createMockBackend(options: MockOptions = {}): Backend {
         list
           .filter((execution) => !query.workflow_id || execution.workflow_id === query.workflow_id)
           .filter((execution) => !query.status || execution.status === query.status)
+          .filter(
+            (execution) =>
+              (query.started_after ?? -Infinity) <= execution.started_at &&
+              execution.started_at < (query.started_before ?? Infinity),
+          )
+          .filter(
+            (execution) => !query.search?.trim() || matches(searchText(execution.id), query.search),
+          )
           .slice(0, Math.min(query.limit ?? 50, 500)),
       );
     },
@@ -738,6 +827,61 @@ export function createMockBackend(options: MockOptions = {}): Backend {
           .slice(0, limit),
       ),
     }),
+
+    listTemplates: async () => clone(templates()),
+    createFromTemplate: async (templateId, name) => {
+      const template = templates().find((candidate) => candidate.id === templateId);
+      if (!template) throw new IpcError('not_found', `template \`${templateId}\` does not exist`);
+      return clone(store({ ...clone(template.workflow), name: name?.trim() || template.name }));
+    },
+    exportWorkflow: async (id) => {
+      const { workflow } = stored(id);
+      return files.save(exportFileName(workflow.name), exportText(workflow));
+    },
+    importWorkflow: async () => {
+      const file = await files.open();
+      if (!file) return null;
+      const workflow = store(parseImport(file.text));
+      const issues = validate(workflow);
+      const missing = workflow.nodes.map((node) => node.type).filter((type) => !metaById.has(type));
+      return {
+        workflow: summary(stored(workflow.id)),
+        missing_node_types: [...new Set(missing)].sort(),
+        issues,
+      };
+    },
+    pickPath: async (mode, current) => options.pickPath?.(mode, current) ?? null,
+
+    getSettings: async () => ({ retention: { ...retention } }),
+    setRetention: async (next) => {
+      for (const limit of [next.max_age_days, next.max_per_workflow, next.max_total]) {
+        if (limit !== null && limit < 1) {
+          throw new IpcError('invalid', 'a history limit must be at least 1');
+        }
+      }
+      retention = { ...next };
+      try {
+        storage?.setItem(SETTINGS_KEY, JSON.stringify({ retention }));
+      } catch {
+        // Stays in memory.
+      }
+      return prune();
+    },
+    storageInfo: async () => ({
+      data_dir: 'Browser storage (preview)',
+      database_file: STORAGE_KEY,
+      history: {
+        execution_count: history.length,
+        oldest_started_at: history.reduce<number | null>(
+          (oldest, { execution }) => Math.min(oldest ?? Infinity, execution.started_at),
+          null,
+        ),
+        database_bytes: JSON.stringify([...workflows.values(), ...history]).length,
+      },
+    }),
+    openDataFolder: async () => {
+      throw new IpcError('invalid', 'the data folder can only be opened in the desktop app');
+    },
 
     onExecutionEvent: async (handler) => {
       listeners.add(handler);

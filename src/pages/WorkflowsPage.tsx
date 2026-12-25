@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { ExecutionStatus, WorkflowSummary } from '../bindings/index.ts';
+import type { ExecutionStatus, ImportResult, WorkflowSummary } from '../bindings/index.ts';
 import { ConfirmDialog, Dialog } from '../components/Dialog.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { Switch } from '../components/Switch.tsx';
@@ -14,6 +14,62 @@ type Pending =
   | { kind: 'rename'; workflow: WorkflowSummary }
   | { kind: 'delete'; workflow: WorkflowSummary }
   | null;
+
+type Notice =
+  { kind: 'exported'; name: string; place: string } | { kind: 'imported'; result: ImportResult };
+
+/** Says what an export or import did; an import with unknown steps explains why it cannot run. */
+function NoticeBar({ notice, onDismiss }: { notice: Notice; onDismiss: () => void }) {
+  const missing = notice.kind === 'imported' ? notice.result.missing_node_types : [];
+  const problems = notice.kind === 'imported' ? notice.result.issues.length : 0;
+  return (
+    <div role="status" className="flex items-start gap-3 border-b border-line bg-panel px-4 py-2">
+      <div className="min-w-0 flex-1">
+        {notice.kind === 'exported' ? (
+          <p>
+            Exported “{notice.name}” to <span className="mono break-all">{notice.place}</span>
+          </p>
+        ) : (
+          <>
+            <p>
+              Imported{' '}
+              <a
+                className="font-medium text-accent hover:underline"
+                href={routePath({ page: 'editor', workflowId: notice.result.workflow.id })}
+              >
+                {notice.result.workflow.name}
+              </a>{' '}
+              as a new workflow. It is switched off.
+            </p>
+            {missing.length > 0 ? (
+              <p className="mt-1 text-warn">
+                It is a draft that cannot run yet: this version of the app does not have{' '}
+                {missing.length === 1 ? 'the step type' : 'the step types'}{' '}
+                <span className="mono">{missing.join(', ')}</span>. Replace those steps, or update
+                the app.
+              </p>
+            ) : (
+              problems > 0 && (
+                <p className="mt-1 text-warn">
+                  It has {problems} {problems === 1 ? 'problem' : 'problems'} to fix before it can
+                  run. Open it to see them.
+                </p>
+              )
+            )}
+          </>
+        )}
+      </div>
+      <button
+        type="button"
+        className="btn btn-ghost btn-icon h-6 w-6"
+        aria-label="Dismiss"
+        onClick={onDismiss}
+      >
+        <Icon name="x" size={14} />
+      </button>
+    </div>
+  );
+}
 
 const STATUS_STYLE: Record<ExecutionStatus, string> = {
   success: 'text-ok',
@@ -88,7 +144,7 @@ function Row({
   onAction,
 }: {
   workflow: WorkflowSummary;
-  onAction: (action: 'rename' | 'duplicate' | 'delete' | 'toggle') => void;
+  onAction: (action: 'rename' | 'duplicate' | 'delete' | 'toggle' | 'export') => void;
 }) {
   const steps = `${workflow.node_count} ${workflow.node_count === 1 ? 'step' : 'steps'}`;
   return (
@@ -118,6 +174,24 @@ function Row({
           )}
         </p>
       </div>
+      <button
+        type="button"
+        className="btn btn-ghost btn-icon"
+        aria-label={`History of ${workflow.name}`}
+        title="Run history"
+        onClick={() => navigate({ page: 'history', workflowId: workflow.id })}
+      >
+        <Icon name="history" />
+      </button>
+      <button
+        type="button"
+        className="btn btn-ghost btn-icon"
+        aria-label={`Export ${workflow.name}`}
+        title="Export to a file"
+        onClick={() => onAction('export')}
+      >
+        <Icon name="download" />
+      </button>
       <button
         type="button"
         className="btn btn-ghost btn-icon"
@@ -156,6 +230,7 @@ export function WorkflowsPage() {
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState<Pending>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
 
   useEffect(() => {
     void useWorkflows.getState().load();
@@ -172,6 +247,7 @@ export function WorkflowsPage() {
 
   async function act(action: () => Promise<void>): Promise<void> {
     setActionError(null);
+    setNotice(null);
     try {
       await action();
     } catch (error) {
@@ -180,6 +256,17 @@ export function WorkflowsPage() {
   }
 
   const store = useWorkflows.getState();
+
+  async function exportWorkflow(workflow: WorkflowSummary): Promise<void> {
+    const place = await store.exportFile(workflow.id);
+    if (place) setNotice({ kind: 'exported', name: workflow.name, place });
+  }
+
+  async function importWorkflow(): Promise<void> {
+    const result = await store.importFile();
+    if (result) setNotice({ kind: 'imported', result });
+  }
+
   const error = actionError ?? loadError;
 
   return (
@@ -197,6 +284,10 @@ export function WorkflowsPage() {
             onChange={(event) => setQuery(event.target.value)}
           />
         </div>
+        <button type="button" className="btn" onClick={() => void act(importWorkflow)}>
+          <Icon name="upload" />
+          Import
+        </button>
         <button
           type="button"
           className="btn btn-primary"
@@ -212,6 +303,8 @@ export function WorkflowsPage() {
           {error}
         </p>
       )}
+
+      {notice && <NoticeBar notice={notice} onDismiss={() => setNotice(null)} />}
 
       {status === 'ready' && list.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
@@ -236,6 +329,8 @@ export function WorkflowsPage() {
               onAction={(action) => {
                 if (action === 'rename' || action === 'delete') {
                   setPending({ kind: action, workflow });
+                } else if (action === 'export') {
+                  void act(() => exportWorkflow(workflow));
                 } else if (action === 'duplicate') {
                   void act(() => store.duplicate(workflow.id));
                 } else {
