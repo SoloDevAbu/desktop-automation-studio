@@ -1,0 +1,169 @@
+name: Main
+
+# Runs on every push to main. It does not repeat what the pull request already proved:
+#
+#   gate    compares the pushed commit's tree with the head tree of the PR it came from. With
+#           squash-merge on an up-to-date branch they are identical, and the PR's ci-ok result
+#           already covers this exact source. Only when that proof is missing (direct push, trees
+#           differ, checks not green) does `verify` run the full CI.
+#   seed-*  keep the caches that PR runs restore warm. Each does an exact-key lookup without
+#           downloading anything: a hit ends the job in seconds, a miss builds dependencies once
+#           and saves them.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: main-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Must match ci.yml so both workflows compute the same rust-cache keys.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      verify: ${{ steps.decide.outputs.verify }}
+    steps:
+      - name: Was this commit already verified by its pull request?
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          decide() {
+            echo "verify=$1" >> "$GITHUB_OUTPUT"
+            echo "$2" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          pr=$(gh api "repos/$REPO/commits/$SHA/pulls" \
+            --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$SHA\")][0].number // empty")
+          [ -n "$pr" ] || decide true "No merged pull request produced $SHA (direct push): running full CI."
+
+          head_sha=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+          tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha)
+          head_tree=$(gh api "repos/$REPO/git/commits/$head_sha" --jq .tree.sha)
+          [ "$tree" = "$head_tree" ] ||
+            decide true "Tree of $SHA differs from the head of PR #$pr (branch was not up to date): running full CI."
+
+          conclusion=$(gh api "repos/$REPO/commits/$head_sha/check-runs?check_name=ci-ok&filter=latest" \
+            --jq '.check_runs[0].conclusion // "missing"')
+          [ "$conclusion" = "success" ] ||
+            decide true "ci-ok on the head of PR #$pr is '$conclusion': running full CI."
+
+          decide false "Tree $tree was already verified by PR #$pr (ci-ok passed on $head_sha): skipping lint and tests."
+
+  verify:
+    name: verify
+    needs: gate
+    if: needs.gate.outputs.verify == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+
+  seed-frontend:
+    name: seed-frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - name: Cache keys
+        id: keys
+        run: |
+          echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          echo "playwright=$(bash .github/scripts/playwright-version.sh)" >> "$GITHUB_OUTPUT"
+      - name: Look up pnpm store cache
+        id: pnpm
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.keys.outputs.store }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          lookup-only: true
+      - name: Look up Playwright browser cache
+        id: playwright
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.keys.outputs.playwright }}
+          lookup-only: true
+      # Everything below only runs on a cache miss.
+      - uses: actions/setup-node@v7
+        if: steps.pnpm.outputs.cache-hit != 'true' || steps.playwright.outputs.cache-hit != 'true'
+        with:
+          node-version-file: .nvmrc
+      - name: Install dependencies
+        if: steps.pnpm.outputs.cache-hit != 'true' || steps.playwright.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Save pnpm store cache
+        if: steps.pnpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.keys.outputs.store }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Download Playwright browser
+        if: steps.playwright.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install --only-shell chromium
+      - name: Save Playwright browser cache
+        if: steps.playwright.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.keys.outputs.playwright }}
+
+  seed-rust:
+    name: seed-rust (${{ matrix.kind }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # One entry per rust-cache used by ci.yml: `kind` is the shared-key there.
+        include:
+          - { kind: lint, os: ubuntu-latest }
+          - { kind: test, os: ubuntu-latest }
+          - { kind: test, os: windows-latest }
+          - { kind: test, os: macos-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Look up Rust cache
+        id: probe
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.kind }}
+          lookup-only: true
+          save-if: false
+      # Everything below only runs on a cache miss.
+      - name: Install Linux system packages
+        if: steps.probe.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: bash .github/scripts/install-linux-deps.sh
+      - name: Restore nearest Rust cache and save the new one when the job ends
+        if: steps.probe.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.kind }}
+      - name: Build what rust-lint builds
+        if: steps.probe.outputs.cache-hit != 'true' && matrix.kind == 'lint'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build what rust-test builds
+        if: steps.probe.outputs.cache-hit != 'true' && matrix.kind == 'test'
+        run: |
+          cargo test --workspace --locked --no-run
+          cargo build -p desktop-automation-studio --locked

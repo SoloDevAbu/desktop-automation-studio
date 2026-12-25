@@ -1,0 +1,177 @@
+name: CI
+
+# Runs on every pull request. main.yml also calls it as a reusable workflow, but only when a push
+# to main was not already proven by a PR run (see main.yml).
+on:
+  pull_request:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Set here (not only by rust-cache) so cache keys are identical in ci.yml and main.yml.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      frontend: ${{ steps.result.outputs.frontend }}
+      rust: ${{ steps.result.outputs.rust }}
+    steps:
+      - uses: dorny/paths-filter@v4
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            frontend:
+              - 'src/**'
+              - 'e2e/**'
+              - 'public/**'
+              - 'index.html'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'tsconfig*.json'
+              - '*.config.*'
+              - '.nvmrc'
+              - '.prettierrc*'
+              - '.prettierignore'
+              - '.github/workflows/**'
+              - '.github/scripts/**'
+            rust:
+              - 'crates/**'
+              - 'src-tauri/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'rustfmt.toml'
+              - 'clippy.toml'
+              - '.cargo/**'
+              - '.github/workflows/**'
+              - '.github/scripts/**'
+      - name: Decide which jobs run
+        id: result
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          FRONTEND: ${{ steps.filter.outputs.frontend }}
+          RUST: ${{ steps.filter.outputs.rust }}
+        run: |
+          # Outside a pull request there is no diff to filter on: run everything.
+          if [ "$IS_PR" != "true" ]; then
+            FRONTEND=true
+            RUST=true
+          fi
+          echo "frontend=$FRONTEND" >> "$GITHUB_OUTPUT"
+          echo "rust=$RUST" >> "$GITHUB_OUTPUT"
+          echo "frontend=$FRONTEND rust=$RUST"
+
+  frontend:
+    name: frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Cache keys
+        id: keys
+        run: |
+          echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          echo "playwright=$(bash .github/scripts/playwright-version.sh)" >> "$GITHUB_OUTPUT"
+      # Restore only: these caches are written by main.yml, so PRs never fill the cache quota.
+      - name: Restore pnpm store
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.keys.outputs.store }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Build
+        run: pnpm exec vite build
+      - name: Restore Playwright browser
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.keys.outputs.playwright }}
+      - name: Install Playwright browser and system libraries
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+      - run: pnpm test:e2e
+
+  rust-lint:
+    name: rust-lint
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - name: Install Linux system packages
+        run: bash .github/scripts/install-linux-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  rust-test:
+    name: rust-test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Install Linux system packages
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/install-linux-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --workspace --locked
+      # Cross-platform build verification of the shell. No installer bundling on PRs.
+      - name: Debug compile of src-tauri
+        run: cargo build -p desktop-automation-studio --locked
+
+  ci-ok:
+    name: ci-ok
+    # The single required status check. Skipped jobs count as passing.
+    if: always()
+    needs: [changes, frontend, rust-lint, rust-test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          FAILED: ${{ needs.changes.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "$RESULTS"
+          if [ "$FAILED" = "true" ]; then
+            echo "::error::One or more required jobs failed or were cancelled."
+            exit 1
+          fi

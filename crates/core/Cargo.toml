@@ -1,0 +1,13 @@
+[package]
+name = "das-core"
+description = "Workflow model, executor and node registry. Never depends on Tauri."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tokio = { workspace = true }
