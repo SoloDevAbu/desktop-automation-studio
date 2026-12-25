@@ -103,7 +103,7 @@ fn organize(options: &Options, token: &CancellationToken) -> Result<Summary, Nod
             Target::Write { path, .. } => path,
         };
         if !options.dry_run {
-            move_path(&file, &dest, token, |from, to| fs::rename(from, to))?;
+            move_path(&file, &dest, token)?;
         }
         summary.moved_count += 1;
         let folder = text(&subfolder);

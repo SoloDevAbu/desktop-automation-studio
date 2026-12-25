@@ -75,14 +75,32 @@ fn check_same_kind(source_is_dir: bool, dest: &Path) -> Result<(), NodeError> {
 
 /// Moves `source` to `dest`, replacing a file or merging into a folder that is already there.
 ///
-/// A rename is tried first; when that is not possible (another drive or file system, or a folder
-/// merge) the item is copied and the original removed. `rename` is a parameter so tests can
-/// simulate a cross-device move.
+/// A rename is tried first. Only when the destination is on another drive or file system, or a
+/// folder has to be merged into an existing one, is the item copied and the original removed.
+/// Every other rename error (the file is open in another program, access denied, ...) fails the
+/// move and leaves both sides as they were.
 pub(crate) fn move_path(
     source: &Path,
     dest: &Path,
     token: &CancellationToken,
+) -> Result<(), NodeError> {
+    move_with(
+        source,
+        dest,
+        token,
+        |from, to| fs::rename(from, to),
+        remove_any,
+    )
+}
+
+/// [`move_path`] with the rename and the removal of the original as parameters, so tests can
+/// simulate a cross-device move and an original that cannot be removed.
+fn move_with(
+    source: &Path,
+    dest: &Path,
+    token: &CancellationToken,
     rename: impl Fn(&Path, &Path) -> io::Result<()>,
+    remove: impl Fn(&Path) -> io::Result<()>,
 ) -> Result<(), NodeError> {
     let is_dir = fs::metadata(source)
         .map_err(|err| fail("move", source, err))?
@@ -92,24 +110,33 @@ pub(crate) fn move_path(
     if !merge {
         match rename(source, dest) {
             Ok(()) => return Ok(()),
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) && !is_dir =>
-            {
-                return Err(fail("move", source, err));
-            }
-            Err(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {}
+            Err(err) => return Err(fail("move", source, err)),
         }
     }
     let mut stats = CopyStats::default();
-    copy_tree(source, dest, token, &mut stats)?;
-    remove_any(source).map_err(|err| {
+    if let Err(err) = copy_tree(source, dest, token, &mut stats) {
+        if !merge {
+            // Do not leave half a copy behind; the original is untouched.
+            let _ = remove_any(dest);
+        }
+        return Err(err);
+    }
+    remove(source).map_err(|err| {
+        if merge {
+            // The destination held other files before, so it cannot be rolled back. A retry
+            // merges again and overwrites the same files; nothing is duplicated.
+            return NodeError::new(format!(
+                "merged {} into {} but cannot remove the original: {err}",
+                source.display(),
+                dest.display()
+            ));
+        }
+        // Take the copy away again: otherwise every retry would add another duplicate.
+        let _ = remove_any(dest);
         NodeError::new(format!(
-            "copied {} to {} but cannot remove the original: {err}",
-            source.display(),
-            dest.display()
+            "cannot move {}: the original cannot be removed: {err}",
+            source.display()
         ))
     })
 }
@@ -175,7 +202,7 @@ fn transfer(
         let mut stats = CopyStats::default();
         copy_tree(&source, &dest, token, &mut stats)?;
     } else {
-        move_path(&source, &dest, token, |from, to| fs::rename(from, to))?;
+        move_path(&source, &dest, token)?;
     }
     let mut output = path_json(&dest);
     output["source"] = json!(text(&source));
@@ -977,6 +1004,52 @@ mod tests {
     }
 
     #[test]
+    fn move_fails_cleanly_when_the_file_is_in_use() {
+        let dir = tempdir().expect("temp dir");
+        let token = CancellationToken::new();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "data").expect("write");
+        let dest = dir.path().join("out").join("a.txt");
+        // What a rename reports for a file another program holds open.
+        for kind in [io::ErrorKind::ResourceBusy, io::ErrorKind::PermissionDenied] {
+            let busy = move |_: &Path, _: &Path| Err(io::Error::from(kind));
+            let err = move_with(&file, &dest, &token, busy, remove_any).expect_err("fails");
+            assert!(err.to_string().contains("cannot move"), "{err}");
+            assert!(
+                !dest.exists(),
+                "nothing is copied when the rename is refused"
+            );
+            assert_eq!(read(&file), "data");
+        }
+    }
+
+    #[test]
+    fn a_fallback_copy_is_removed_when_the_original_cannot_be() {
+        let dir = tempdir().expect("temp dir");
+        let token = CancellationToken::new();
+        let cross_device = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::CrossesDevices));
+        let locked = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "data").expect("write");
+        let dest = dir.path().join("out").join("a.txt");
+        for _ in 0..2 {
+            let err = move_with(&file, &dest, &token, cross_device, locked).expect_err("fails");
+            assert!(err.to_string().contains("cannot be removed"), "{err}");
+            assert!(!dest.exists(), "the copy is taken away again");
+            assert_eq!(read(&file), "data");
+        }
+
+        let folder = dir.path().join("tree");
+        fs::create_dir_all(folder.join("sub")).expect("mkdir");
+        fs::write(folder.join("sub").join("deep.txt"), "deep").expect("write");
+        let dest = dir.path().join("elsewhere");
+        move_with(&folder, &dest, &token, cross_device, locked).expect_err("fails");
+        assert!(!dest.exists());
+        assert_eq!(read(&folder.join("sub").join("deep.txt")), "deep");
+    }
+
+    #[test]
     fn move_falls_back_to_copy_and_delete_across_devices() {
         let dir = tempdir().expect("temp dir");
         let token = CancellationToken::new();
@@ -985,7 +1058,7 @@ mod tests {
         let file = dir.path().join("a.bin");
         fs::write(&file, vec![7u8; 100_000]).expect("write");
         let dest = dir.path().join("other").join("a.bin");
-        move_path(&file, &dest, &token, cross_device).expect("moves the file");
+        move_with(&file, &dest, &token, cross_device, remove_any).expect("moves the file");
         assert_eq!(fs::read(&dest).expect("read").len(), 100_000);
         assert!(!file.exists());
 
@@ -994,7 +1067,7 @@ mod tests {
         fs::write(folder.join("sub").join("deep.txt"), "deep").expect("write");
         fs::write(folder.join("top.txt"), "top").expect("write");
         let dest = dir.path().join("elsewhere");
-        move_path(&folder, &dest, &token, cross_device).expect("moves the folder");
+        move_with(&folder, &dest, &token, cross_device, remove_any).expect("moves the folder");
         assert_eq!(read(&dest.join("sub").join("deep.txt")), "deep");
         assert_eq!(read(&dest.join("top.txt")), "top");
         assert!(!folder.exists());

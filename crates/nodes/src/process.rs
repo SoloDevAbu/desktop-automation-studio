@@ -180,7 +180,7 @@ impl Drop for TreeGuard {
 }
 
 /// Kills `pid` and its descendants with the system's own tools.
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;

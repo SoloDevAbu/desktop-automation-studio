@@ -1,9 +1,11 @@
 //! App control nodes: launch an application, open a URL or file, run a command.
 
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use das_core::{
     ConfigField, Node, NodeCategory, NodeContext, NodeError, NodeMeta, NodeOutput, PathMode,
@@ -41,7 +43,11 @@ fn launch(program: &Path, args: &[OsString], cwd: Option<&Path>) -> std::io::Res
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         let mut command = std::process::Command::new(program);
         command.args(args);
-        // A console program gets its own window; for GUI programs the flag has no effect.
+        // A console program gets its own window; for GUI programs the flag has no effect. The
+        // standard handles are left alone on purpose: pointing them at NUL would make an
+        // interactive program (cmd, PowerShell) read end-of-file and exit at once, and would
+        // leave the new window blank. The app itself has no console, so the program then uses
+        // the console it was just given.
         command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NEW_CONSOLE);
         (command, true)
     };
@@ -63,13 +69,15 @@ fn launch(program: &Path, args: &[OsString], cwd: Option<&Path>) -> std::io::Res
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    command.stdin(Stdio::null()).stderr(Stdio::null());
     if direct {
-        command.stdout(Stdio::null());
         return command.spawn().map(|child| Some(child.id()));
     }
     // The helper exits at once (and is reaped here); it prints the application's pid, if any.
-    let output = command.stdout(Stdio::piped()).output()?;
+    let output = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .output()?;
     if !output.status.success() {
         return Err(std::io::Error::other(format!(
             "the launcher exited with {}",
@@ -179,6 +187,82 @@ pub(crate) fn opener(target: &str) -> (PathBuf, Vec<OsString>) {
     }
 }
 
+/// How long an opener gets to report that it cannot open the target.
+const OPENER_GRACE: Duration = Duration::from_secs(3);
+/// How much of an opener's error output is kept for the error message.
+const OPENER_ERROR_BYTES: usize = 2048;
+
+/// Starts an opener detached and gives it `grace` to fail.
+///
+/// Returns `Ok(None)` when it finished successfully and `Ok(Some(pid))` when it is still running
+/// after `grace`. Some openers stay in the foreground for as long as the browser or viewer they
+/// started is open (`xdg-open` without a desktop environment does), so a running opener is a
+/// success: it is never waited for and never killed. Only an opener that exits with an error is
+/// reported, with what it printed.
+fn start_opener(program: &Path, args: &[OsString], grace: Duration) -> Result<Option<u32>, String> {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        // Its own process group: stopping the app or the workflow does not take it down.
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|err| err.to_string())?;
+    let pid = child.id();
+
+    // The error output is drained on a thread for as long as anything holds it open, so neither
+    // the opener nor the application it starts can block on a full pipe.
+    let said = Arc::new(Mutex::new(Vec::new()));
+    if let Some(mut stderr) = child.stderr.take() {
+        let said = Arc::clone(&said);
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 1024];
+            while let Ok(read) = stderr.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                if let Ok(mut said) = said.lock() {
+                    let room = OPENER_ERROR_BYTES.saturating_sub(said.len());
+                    said.extend_from_slice(&buffer[..read.min(room)]);
+                }
+            }
+        });
+    }
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(None),
+            Ok(Some(status)) => {
+                // Let the reader thread pick up the last words.
+                std::thread::sleep(Duration::from_millis(50));
+                let said = said.lock().map(|said| said.clone()).unwrap_or_default();
+                let said = String::from_utf8_lossy(&said).trim().to_owned();
+                return Err(if said.is_empty() {
+                    format!("the opener exited with {status}")
+                } else {
+                    said
+                });
+            }
+            Ok(None) if started.elapsed() >= grace => {
+                // Still running: leave it alone, and reap it when it ends so it does not stay
+                // behind as a zombie.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(Some(pid));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+}
+
 async fn open_target(ctx: &NodeContext<'_>, target: &str) -> Result<(), NodeError> {
     let (program, args) = opener(target);
     let program = find_program(&text(&program)).ok_or_else(|| {
@@ -187,21 +271,13 @@ async fn open_target(ctx: &NodeContext<'_>, target: &str) -> Result<(), NodeErro
             program.display()
         ))
     })?;
-    let mut spec = Spec::new(program).args(args);
-    spec.timeout = Some(Duration::from_secs(30));
-    let output = process::run_for(ctx, spec).await?;
-    if output.timed_out || !output.success() {
-        let tail = output.tail();
-        return Err(NodeError::new(format!(
-            "cannot open {target}{}",
-            if tail.is_empty() {
-                String::new()
-            } else {
-                format!(": {tail}")
-            }
-        )));
-    }
-    Ok(())
+    let target = target.to_owned();
+    blocking(ctx, move |_| {
+        start_opener(&program, &args, OPENER_GRACE)
+            .map(|_| ())
+            .map_err(|reason| NodeError::new(format!("cannot open {target}: {reason}")))
+    })
+    .await
 }
 
 /// Checks a URL and adds `https://` when it has no scheme. Only web and mail links are opened:
@@ -350,7 +426,6 @@ impl Node for RunCommand {
 mod tests {
     use super::*;
     use das_core::testing::NodeTester;
-    use std::time::Instant;
     use tempfile::tempdir;
 
     fn run(node: &dyn Node, config: Value) -> Result<Value, NodeError> {
@@ -600,6 +675,80 @@ mod tests {
     fn open_file_fails_for_a_missing_file() {
         let err = run(&OpenFile, json!({ "path": "/no/such/file.xyz" })).expect_err("fails");
         assert!(err.to_string().contains("does not exist"), "{err}");
+    }
+
+    /// Whether a process with this id exists.
+    fn alive(pid: u32) -> bool {
+        if cfg!(windows) {
+            let out = std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+                .output()
+                .expect("tasklist runs");
+            String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+        } else {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .expect("kill runs")
+                .success()
+        }
+    }
+
+    #[test]
+    fn an_opener_that_stays_in_the_foreground_is_left_running() {
+        // `xdg-open` without a desktop environment runs the browser in the foreground and only
+        // returns when it is closed. Stand-in: a program that simply keeps running.
+        let (program, args): (&str, Vec<OsString>) = if cfg!(windows) {
+            ("ping", vec!["-n".into(), "30".into(), "127.0.0.1".into()])
+        } else {
+            ("sleep", vec!["30".into()])
+        };
+        let program = find_program(program).expect("the stand-in program exists");
+        let started = Instant::now();
+        let pid = start_opener(&program, &args, Duration::from_millis(300))
+            .expect("a running opener is a success")
+            .expect("it is reported as still running");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the opened application is not waited for"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(alive(pid), "the opener was not killed");
+        process::kill_tree(pid);
+    }
+
+    #[test]
+    fn an_opener_that_fails_fast_is_an_error_and_a_quick_one_succeeds() {
+        let shell = |script: &str| -> (PathBuf, Vec<OsString>) {
+            if cfg!(windows) {
+                (
+                    find_program("cmd").expect("cmd exists"),
+                    vec!["/D".into(), "/C".into(), script.into()],
+                )
+            } else {
+                (
+                    find_program("sh").expect("sh exists"),
+                    vec!["-c".into(), script.into()],
+                )
+            }
+        };
+        let (program, args) = shell("echo no handler found 1>&2 & exit 3");
+        let (program, args) = if cfg!(windows) {
+            (program, args)
+        } else {
+            shell("echo no handler found 1>&2; exit 3")
+        };
+        let err = start_opener(&program, &args, Duration::from_secs(20)).expect_err("fails");
+        assert!(err.contains("no handler found"), "{err}");
+
+        let (program, args) = shell("exit 0");
+        let started = Instant::now();
+        assert_eq!(
+            start_opener(&program, &args, Duration::from_secs(20)),
+            Ok(None)
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

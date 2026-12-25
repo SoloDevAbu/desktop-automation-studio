@@ -147,6 +147,19 @@ async fn send(request: Request) -> Result<Response, String> {
     })
 }
 
+/// The bytes of a JSON body. The editor stores JSON it cannot parse yet (because it contains a
+/// template such as `{ "n": {{ input.count }} }`) as text, and it is still text after rendering.
+/// That text is the JSON document itself, so it is parsed and sent as it is rather than encoded
+/// a second time as a JSON string.
+fn json_body(value: &Value) -> Result<Vec<u8>, NodeError> {
+    let Some(source) = value.as_str() else {
+        return Ok(serde_json::to_vec(value)?);
+    };
+    let parsed: Value = serde_json::from_str(source)
+        .map_err(|err| NodeError::new(format!("JSON body is not valid JSON: {err}")))?;
+    Ok(serde_json::to_vec(&parsed)?)
+}
+
 fn build_request(ctx: &NodeContext<'_>) -> Result<Request, NodeError> {
     let raw_url = ctx.str("url")?.trim();
     let mut url = Url::parse(raw_url)
@@ -174,7 +187,7 @@ fn build_request(ctx: &NodeContext<'_>) -> Result<Request, NodeError> {
     }
     let (body, content_type) = match ctx.get("body_type").as_str() {
         Some("json") => (
-            Some(serde_json::to_vec(ctx.get("body_json"))?),
+            Some(json_body(ctx.get("body_json"))?),
             Some("application/json"),
         ),
         Some("text") => (
@@ -710,6 +723,34 @@ mod tests {
                 .as_str()
                 .expect("body")
                 .contains("Example Domain")
+        );
+    }
+
+    #[test]
+    fn a_json_body_stored_as_text_is_sent_once_encoded() {
+        let server = server();
+        // What the engine hands over for `{ "n": {{ input.count }} }` after rendering.
+        let out = server
+            .run(
+                "/echo",
+                json!({ "method": "POST", "body_type": "json", "body_json": "{ \"n\": 3, \"tags\": [\"a\"] }" }),
+            )
+            .expect("succeeds");
+        assert_eq!(out["json"], json!({ "n": 3, "tags": ["a"] }));
+        assert_eq!(
+            out["body"], r#"{"n":3,"tags":["a"]}"#,
+            "not a quoted string"
+        );
+
+        let err = server
+            .run(
+                "/echo",
+                json!({ "method": "POST", "body_type": "json", "body_json": "{ \"n\": }" }),
+            )
+            .expect_err("invalid JSON text fails");
+        assert!(
+            err.to_string().contains("JSON body is not valid JSON"),
+            "{err}"
         );
     }
 
