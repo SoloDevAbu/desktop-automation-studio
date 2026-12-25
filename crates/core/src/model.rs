@@ -40,7 +40,6 @@ pub struct Workflow {
     pub edges: Vec<Edge>,
     /// Initial values of workflow variables, readable as `{{ vars.<name> }}`.
     #[serde(default)]
-    #[ts(type = "Record<string, JsonValue>")]
     pub variables: Map<String, Value>,
 }
 
@@ -63,7 +62,6 @@ pub struct NodeInstance {
     /// Values for the config fields declared by the node type. String values may contain
     /// `{{ ... }}` templates.
     #[serde(default)]
-    #[ts(type = "Record<string, JsonValue>")]
     pub config: Map<String, Value>,
     #[serde(default)]
     pub position: Position,
@@ -115,7 +113,6 @@ pub struct TriggerConfig {
     pub node_id: String,
     /// Node type id, e.g. `trigger.manual`.
     pub type_id: String,
-    #[ts(type = "Record<string, JsonValue>")]
     pub config: Map<String, Value>,
 }
 

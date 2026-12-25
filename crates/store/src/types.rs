@@ -49,6 +49,7 @@ pub struct ExecutionDetail {
 
 /// Filter and paging for history lists. Results are newest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct ExecutionQuery {
     /// Only executions of this workflow.
     #[serde(default)]

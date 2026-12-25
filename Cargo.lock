@@ -565,8 +565,13 @@ name = "desktop-automation-studio"
 version = "0.1.0"
 dependencies = [
  "das-core",
+ "das-store",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
+ "tokio",
+ "ts-rs",
 ]
 
 [[package]]

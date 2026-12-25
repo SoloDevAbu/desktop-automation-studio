@@ -1,0 +1,171 @@
+# IPC contract
+
+How the frontend talks to the Rust side: Tauri commands (request/response), one event (live
+execution progress) and the TypeScript types for both.
+
+- Commands live in [`src-tauri/src/commands.rs`](../src-tauri/src/commands.rs).
+- Types are generated from Rust into [`src/bindings/`](../src/bindings) — never edit them by hand.
+- All JSON uses `snake_case`, in payloads **and** in command arguments
+  (`invoke('get_execution', { execution_id })`).
+- Timestamps are milliseconds since the Unix epoch; durations are milliseconds.
+
+```ts
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { EXECUTION_EVENT } from './bindings';
+import type { ExecutionEvent, NodeMeta, Workflow } from './bindings';
+
+const nodeTypes = await invoke<NodeMeta[]>('list_node_types');
+const workflow = await invoke<Workflow>('create_workflow', { name: 'My workflow' });
+const unlisten = await listen<ExecutionEvent>(EXECUTION_EVENT, ({ payload }) => {
+  if (payload.type === 'node_finished') console.log(payload.node.node_id, payload.node.status);
+});
+const executionId = await invoke<string>('run_workflow', { id: workflow.id });
+```
+
+## Commands
+
+Every command either resolves with the listed type or rejects with a [`CommandError`](#errors).
+Arguments marked `?` may be omitted.
+
+### Node types
+
+| Command | Arguments | Returns | Notes |
+|---|---|---|---|
+| `list_node_types` | — | `NodeMeta[]` | Every registered node type, sorted by id. The palette and the config forms render from this; it does not change while the app runs. |
+| `app_info` | — | `AppInfo` | Versions and the number of node types. |
+
+### Workflows
+
+| Command | Arguments | Returns | Notes |
+|---|---|---|---|
+| `list_workflows` | — | `WorkflowSummary[]` | Most recently edited first. Includes the last run's time and status. |
+| `get_workflow` | `id: string` | `Workflow` | `not_found` if unknown. |
+| `create_workflow` | `name: string`, `description?: string` | `Workflow` | Stores an empty workflow with a new id. `invalid` if the name is blank. |
+| `save_workflow` | `workflow: Workflow` | `WorkflowSummary` | Upsert by `workflow.id`; an empty id (an import) gets a new one — read it from the result. Drafts that do not validate **can** be saved. `invalid` for a blank name or a newer `schema_version`. |
+| `duplicate_workflow` | `id: string` | `Workflow` | Copy with a new id, ` (copy)` appended to the name, disabled. |
+| `delete_workflow` | `id: string` | `null` | Cancels its running executions and deletes its history too. `not_found` if unknown. |
+| `set_workflow_enabled` | `id: string`, `enabled: boolean` | `WorkflowSummary` | Arms or disarms the workflow's triggers. Manual runs ignore the flag. |
+| `validate_workflow` | `workflow: Workflow` | `ValidationIssue[]` | Checks a draft without saving or running it. Empty list = can run. Never rejects. |
+
+### Executions
+
+| Command | Arguments | Returns | Notes |
+|---|---|---|---|
+| `run_workflow` | `id: string`, `payload?: JsonValue` | `string` (execution id) | Starts a manual run of the **stored** workflow (save first) and returns immediately. `payload` becomes `{{ trigger }}`. Rejects with `validation` (and `issues`) if the workflow cannot run. |
+| `cancel_execution` | `execution_id: string` | `boolean` | `false` if it is not running (any more). The run ends with status `cancelled`. |
+| `list_running_executions` | — | `RunningExecution[]` | What is running right now, oldest first. Use it to restore live state when a window opens. |
+| `list_executions` | `query?: ExecutionQuery` | `ExecutionSummary[]` | History, newest first. `query` filters by `workflow_id` / `status`; page with `limit` (default 50, max 500) and `before` (the last id of the previous page). |
+| `get_execution` | `execution_id: string` | `ExecutionDetail` | The execution, one `NodeRun` per node reached (in the order first reached) and its log. `not_found` if unknown or pruned. |
+| `delete_execution` | `execution_id: string` | `null` | `invalid` while it is still running. |
+| `clear_history` | `workflow_id?: string` | `number` | Deletes finished executions of one workflow, or of all. Returns how many. |
+| `search` | `query: string`, `limit?: number` | `SearchResults` | Full-text search. Workflows match on name, description, node names and node types; executions on workflow name, status, trigger and error texts. Every word must match as a prefix. Default limit 20 per kind. |
+
+## Events
+
+There is one event, emitted to every window:
+
+| Event name | Payload |
+|---|---|
+| `execution-event` (exported as `EXECUTION_EVENT`) | `ExecutionEvent` |
+
+`ExecutionEvent` is a union discriminated by `type`; every variant carries `execution_id`.
+
+| `type` | Fields | When |
+|---|---|---|
+| `execution_started` | `workflow_id`, `workflow_name`, `trigger_kind`, `trigger_node_id`, `started_at` | First event of an execution, manual or triggered. |
+| `node_started` | `node_id`, `iteration`, `started_at` | A node begins. `iteration` is the zero-based loop iteration for nodes inside a loop body, otherwise `null`. |
+| `node_finished` | `iteration`, `node: NodeRun` | A node ended with status `success`, `failed`, `skipped` or `cancelled`. `node` is its complete record so far. |
+| `log` | `entry: LogEntry` | A node (or the engine, when `entry.node_id` is `null`) wrote a log line. |
+| `execution_finished` | `workflow_id`, `status`, `ended_at`, `duration_ms`, `error` | Last event. `status` is `success`, `failed` or `cancelled`. |
+
+Guarantees:
+
+- Events of one execution arrive in order; events of concurrent executions interleave.
+- An event is emitted **after** it has been committed to history. When `execution_finished`
+  arrives, `get_execution` already returns the final state.
+- Events are not replayed. A window that opens mid-run should call `list_running_executions` and
+  `get_execution` (which shows the nodes finished so far; the node currently running has no
+  record yet), then follow the events.
+- Nodes that are never reached produce no event; treat them as `pending`. After a failed or
+  cancelled run they stay pending.
+
+### Node records inside loops
+
+A node in a loop body runs once per item but has **one** `NodeRun`: `run_count` counts the runs,
+`duration_ms` is the total, and `status` / `output` / `error` describe the latest run. Each run
+still emits its own `node_started` / `node_finished` pair with the `iteration` index.
+
+### Size limits
+
+History is bounded, so some values are cut before they reach events and history:
+
+- A node output larger than 64 KiB (as JSON) is replaced by
+  `{ "truncated": true, "size": <bytes>, "preview": "<first 2 KiB of the JSON>" }`.
+- At most 1000 log entries per execution; a final warning entry says the limit was reached. Log
+  messages are cut at 4 KiB.
+- History keeps 30 days, 200 executions per workflow and 5000 in total (pruned at startup and as
+  executions finish).
+
+## Errors
+
+A rejected command yields a `CommandError`:
+
+```ts
+type CommandError = { code: ErrorCode; message: string; issues: ValidationIssue[] };
+type ErrorCode = 'not_found' | 'invalid' | 'validation' | 'storage';
+```
+
+| `code` | Meaning |
+|---|---|
+| `not_found` | The workflow or execution does not exist. |
+| `invalid` | The request is malformed (blank name, newer format, deleting a running execution). |
+| `validation` | The workflow cannot run. `issues` lists why; each issue points at a `node_id`, `edge_id` and/or config `field`. |
+| `storage` | The database failed. `message` has the detail. |
+
+`message` is always safe to show to the user. Arguments that fail to deserialize are rejected by
+Tauri itself with a plain string instead of a `CommandError`.
+
+## Types
+
+The generated types, by purpose:
+
+- **Workflow document**: `Workflow`, `NodeInstance`, `Edge`, `Position`, `TriggerConfig`.
+  `Workflow.schema_version` is the format version; leave it as loaded.
+- **Node schema**: `NodeMeta`, `PortMeta`, `ConfigField` (a union on `type`: `text`, `number`,
+  `boolean`, `select`, `expression`, `json`, `path`, `list`, `key_value`, `code`), `SelectOption`,
+  `ShowWhen`, `OutputField`, `NodeCategory`, `NodeBehavior`, `PathMode`.
+- **Validation**: `ValidationIssue`, `IssueCode`.
+- **Execution**: `ExecutionEvent`, `NodeRun`, `NodeStatus`, `ExecutionStatus`, `LogEntry`,
+  `LogLevel`, `TriggerInfo`, `RunningExecution`.
+- **History**: `ExecutionSummary`, `ExecutionDetail`, `ExecutionQuery`, `WorkflowSummary`,
+  `SearchResults`.
+- **Shell**: `AppInfo`, `CommandError`, `ErrorCode`.
+
+How the graph maps to the model:
+
+- A node's ports come from its type: `NodeMeta.inputs` / `outputs`. Most nodes have one input
+  `in` and one output `out`; `logic.if` has outputs `true` / `false`; loop nodes have `item` (the
+  body) and `done`. An `Edge` names `source` + `source_port` and `target` + `target_port`.
+- Triggers are nodes with `behavior: "trigger"` and no inputs. There is no separate trigger list.
+- A node's `config` holds one value per `ConfigField.key`. Missing keys fall back to
+  `ConfigField.default`. A field with `show_when` is only shown (and only required) while the
+  named field has one of the listed values.
+- String config values may contain `{{ ... }}` templates (see
+  [`crates/core/src/expr.rs`](../crates/core/src/expr.rs) for the language). Available names:
+  `nodes.<id>.output`, `vars.<name>`, `trigger`, `input`, `workflow`, `execution`, and inside a
+  loop body `item` and `index`. `expression` fields hold a bare expression, with or without the
+  braces.
+
+## Regenerating the bindings
+
+The bindings are generated by a Rust test, which also fails when the committed files are stale —
+so `cargo test --workspace` (and CI) catches a forgotten regeneration.
+
+```sh
+DAS_UPDATE_BINDINGS=1 cargo test -p desktop-automation-studio bindings
+```
+
+To expose a new type: derive `ts_rs::TS` on it, add it to the list in
+[`src-tauri/src/bindings.rs`](../src-tauri/src/bindings.rs) if it is not reachable from a type
+already listed, and regenerate. `i64` / `u64` are exported as `number`.
