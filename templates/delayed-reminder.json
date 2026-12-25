@@ -1,0 +1,31 @@
+{
+  "name": "Reminder after a delay",
+  "description": "Waits for a while and then writes a reminder to the run log. Change the delay and the message, or put your own steps after the wait. Trigger: manual; a global hotkey trigger makes it a one-key timer.",
+  "category": "Getting started",
+  "nodes": [
+    {
+      "id": "start",
+      "type": "trigger.manual",
+      "config": { "payload": { "message": "Time to stretch your legs" } },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "wait",
+      "type": "logic.delay",
+      "name": "Wait 25 minutes",
+      "config": { "duration": 25, "unit": "minutes" },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "remind",
+      "type": "util.log",
+      "name": "Remind",
+      "config": { "message": "Reminder: {{ input.message }}", "level": "warn" },
+      "position": { "x": 520, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->wait:in", "source": "start", "target": "wait" },
+    { "id": "wait:out->remind:in", "source": "wait", "target": "remind" }
+  ]
+}

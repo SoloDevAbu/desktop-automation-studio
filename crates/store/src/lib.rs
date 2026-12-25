@@ -20,15 +20,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 mod db;
 mod error;
 mod migrations;
+mod pruner;
 mod recorder;
 mod types;
 
 pub use db::{DEFAULT_MAX_OUTPUT_BYTES, Db};
 pub use error::{Result, StoreError};
+pub use pruner::{PRUNE_INTERVAL, spawn_pruner, spawn_pruner_every};
 pub use recorder::HistoryRecorder;
 pub use types::{
-    ExecutionDetail, ExecutionQuery, ExecutionSummary, RetentionPolicy, SearchResults,
-    WorkflowSummary,
+    ExecutionDetail, ExecutionQuery, ExecutionSummary, HistoryStats, RetentionPolicy,
+    SearchResults, WorkflowSummary,
 };
 
 /// File name of the database inside the application data directory.

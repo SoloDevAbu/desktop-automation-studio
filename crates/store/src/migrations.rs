@@ -88,6 +88,13 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         DELETE FROM executions_fts WHERE rowid = old.seq;
     END;
     ",
+    // 2: application settings, one JSON value per key.
+    "
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// Brings the database up to the current schema. Returns the number of migrations applied.
@@ -150,6 +157,29 @@ mod tests {
             .expect("row survives");
         assert_eq!((a, b.as_str()), (1, "x"));
         assert_eq!(version(&conn), 2);
+    }
+
+    #[test]
+    fn a_version_1_database_gains_the_settings_table() {
+        let mut conn = Connection::open_in_memory().expect("opens");
+        apply(&mut conn, &MIGRATIONS[..1]).expect("version 1");
+        conn.execute(
+            "INSERT INTO workflows
+                 (id, name, description, enabled, node_count, definition, created_at, updated_at)
+             VALUES ('wf1', 'Kept', '', 0, 0, '{}', 1, 1)",
+            [],
+        )
+        .expect("inserts");
+
+        assert_eq!(migrate(&mut conn).expect("migrates"), MIGRATIONS.len() - 1);
+        conn.execute("INSERT INTO settings (key, value) VALUES ('k', '1')", [])
+            .expect("settings table exists");
+        let name: String = conn
+            .query_row("SELECT name FROM workflows WHERE id = 'wf1'", [], |row| {
+                row.get(0)
+            })
+            .expect("workflow survives");
+        assert_eq!(name, "Kept");
     }
 
     #[test]

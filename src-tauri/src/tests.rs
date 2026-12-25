@@ -21,7 +21,7 @@ use crate::error::{CommandError, ErrorCode};
 use crate::{EXECUTION_EVENT, configure, init};
 
 /// The runtime shared by every test in this process (Tauri's global runtime can be set once).
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         let runtime = das_core::build_runtime().expect("runtime builds");
@@ -30,11 +30,11 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-struct TestApp {
-    _app: tauri::App<MockRuntime>,
+pub(crate) struct TestApp {
+    pub(crate) app: tauri::App<MockRuntime>,
     window: WebviewWindow<MockRuntime>,
     events: Receiver<ExecutionEvent>,
-    data_dir: PathBuf,
+    pub(crate) data_dir: PathBuf,
 }
 
 impl Drop for TestApp {
@@ -54,7 +54,7 @@ fn build_app(data_dir: PathBuf) -> tauri::App<MockRuntime> {
     app
 }
 
-fn test_app() -> TestApp {
+pub(crate) fn test_app() -> TestApp {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let data_dir = std::env::temp_dir().join(format!(
         "das-shell-test-{}-{}",
@@ -74,7 +74,7 @@ fn test_app() -> TestApp {
         let _ = sender.lock().expect("sender lock").send(parsed);
     });
     TestApp {
-        _app: app,
+        app,
         window,
         events,
         data_dir,
@@ -82,7 +82,7 @@ fn test_app() -> TestApp {
 }
 
 impl TestApp {
-    fn invoke_raw(&self, cmd: &str, args: Value) -> Result<Value, Value> {
+    pub(crate) fn invoke_raw(&self, cmd: &str, args: Value) -> Result<Value, Value> {
         let request = tauri::webview::InvokeRequest {
             cmd: cmd.into(),
             callback: tauri::ipc::CallbackFn(0),
@@ -102,7 +102,7 @@ impl TestApp {
             .map(|body| body.deserialize::<Value>().expect("response is JSON"))
     }
 
-    fn invoke<T: DeserializeOwned>(&self, cmd: &str, args: Value) -> T {
+    pub(crate) fn invoke<T: DeserializeOwned>(&self, cmd: &str, args: Value) -> T {
         let value = self
             .invoke_raw(cmd, args)
             .unwrap_or_else(|err| panic!("{cmd} failed: {err}"));
@@ -110,13 +110,13 @@ impl TestApp {
             .unwrap_or_else(|err| panic!("{cmd} returned an unexpected shape: {err}"))
     }
 
-    fn invoke_err(&self, cmd: &str, args: Value) -> CommandError {
+    pub(crate) fn invoke_err(&self, cmd: &str, args: Value) -> CommandError {
         let value = self.invoke_raw(cmd, args).expect_err("command should fail");
         serde_json::from_value(value).expect("error is a CommandError")
     }
 
     /// Collects events until the execution finishes.
-    fn events_until_finished(&self) -> Vec<ExecutionEvent> {
+    pub(crate) fn events_until_finished(&self) -> Vec<ExecutionEvent> {
         let mut events = Vec::new();
         loop {
             let event = self
@@ -132,7 +132,7 @@ impl TestApp {
     }
 }
 
-fn demo_workflow(id: &str) -> Workflow {
+pub(crate) fn demo_workflow(id: &str) -> Workflow {
     let mut wf = Workflow::new("Greeter");
     wf.id = id.to_owned();
     wf.description = "Says hello".into();

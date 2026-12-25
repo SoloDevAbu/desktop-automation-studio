@@ -1,3 +1,17 @@
 # Templates
 
-Built-in workflow templates (JSON) live here. They are added in Phase 5.
+Built-in workflow templates. Each `*.json` file is a workflow document (the same format the editor
+saves: `name`, `description`, `nodes`, `edges`, `variables`) plus a `category` label. The file
+name without `.json` is the template id.
+
+The files are compiled into the binary (`src-tauri/src/library/templates.rs`), so keep them small.
+To add one:
+
+1. Add `templates/<id>.json`. Give every node a `position`, start with `trigger.manual`, and say in
+   the description which trigger the workflow is meant for.
+2. Add `<id>` to the `TEMPLATES` list in `src-tauri/src/library/templates.rs`.
+3. Run `cargo test -p desktop-automation-studio templates`. The tests fail when a file is not
+   listed, does not parse, or does not validate against the real node registry.
+
+Templates must not contain an `id` or `enabled`: using a template always creates a new, disabled
+workflow.

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use das_core::{Engine, EngineOptions, EventSink, NodeRegistry};
-use das_store::{DATABASE_FILE, HistoryRecorder, RetentionPolicy, Store, StoreError};
+use das_store::{DATABASE_FILE, HistoryRecorder, Store, StoreError};
 use tokio::runtime::Handle;
 
 /// Everything the commands need. Managed by Tauri, shared by all windows.
@@ -39,13 +39,13 @@ impl AppState {
             StoreError::Invalid(format!("cannot create {}: {err}", data_dir.display()))
         })?;
         let store = Store::open(data_dir.join(DATABASE_FILE))?;
-        let retention = RetentionPolicy::default();
-        store.call_blocking(|db| {
+        let retention = store.call_blocking(|db| {
             // Nothing can be running yet: whatever is still marked so was cut short last time.
             db.mark_interrupted()?;
-            db.prune(&retention)?;
-            Ok(())
+            db.retention_policy()
         })?;
+        // Old history is pruned in the background: now, and then a few times a day.
+        das_store::spawn_pruner(handle, store.clone());
 
         let recorder = HistoryRecorder::spawn(handle, store.clone(), retention, Some(ui_sink));
         let engine = Engine::new(
