@@ -64,7 +64,7 @@ test('use a template: preview it, create the workflow and run it', async ({ page
   await page.goto('/#/templates');
   const list = page.getByRole('list', { name: 'Template list' });
   await expect(list.getByRole('button').first()).toBeVisible();
-  expect(await list.getByRole('button').count()).toBeGreaterThanOrEqual(3);
+  expect(await list.getByRole('button').count()).toBeGreaterThanOrEqual(8);
 
   // Search narrows the list; the preview follows.
   await page.getByRole('searchbox', { name: 'Search templates' }).fill('count');

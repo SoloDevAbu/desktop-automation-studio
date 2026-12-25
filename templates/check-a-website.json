@@ -1,0 +1,50 @@
+{
+  "name": "Check that a website is up",
+  "description": "Requests a web page and writes a warning to the run log when it does not answer with a success status. Set the URL in the request step; replace the warning with a webhook call to be notified. Trigger: manual; a schedule trigger turns it into a simple uptime monitor.",
+  "category": "Network",
+  "nodes": [
+    { "id": "start", "type": "trigger.manual", "position": { "x": 0, "y": 80 } },
+    {
+      "id": "request",
+      "type": "http.request",
+      "name": "Request the page",
+      "config": {
+        "method": "GET",
+        "url": "https://example.com",
+        "timeout": 15,
+        "fail_on_error": false
+      },
+      "position": { "x": 260, "y": 80 }
+    },
+    {
+      "id": "is_up",
+      "type": "logic.if",
+      "name": "Answered OK?",
+      "config": { "condition": "input.ok" },
+      "position": { "x": 520, "y": 80 }
+    },
+    {
+      "id": "up",
+      "type": "util.log",
+      "name": "Report up",
+      "config": { "message": "{{ input.url }} is up ({{ input.duration_ms }} ms)" },
+      "position": { "x": 780, "y": 0 }
+    },
+    {
+      "id": "down",
+      "type": "util.log",
+      "name": "Report down",
+      "config": {
+        "message": "{{ input.url }} answered with status {{ input.status }}",
+        "level": "warn"
+      },
+      "position": { "x": 780, "y": 160 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->request:in", "source": "start", "target": "request" },
+    { "id": "request:out->is_up:in", "source": "request", "target": "is_up" },
+    { "id": "is_up:true->up:in", "source": "is_up", "source_port": "true", "target": "up" },
+    { "id": "is_up:false->down:in", "source": "is_up", "source_port": "false", "target": "down" }
+  ]
+}

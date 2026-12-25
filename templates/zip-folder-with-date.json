@@ -1,0 +1,44 @@
+{
+  "name": "Zip a folder with the date",
+  "description": "Packs a folder into a zip archive and adds today's date to the file name, e.g. Documents_2026-03-14.zip, so every run leaves a dated backup. Set the folder and the archive file first. Trigger: manual; a schedule trigger makes it a nightly backup.",
+  "category": "Backup",
+  "nodes": [
+    { "id": "start", "type": "trigger.manual", "position": { "x": 0, "y": 0 } },
+    {
+      "id": "zip",
+      "type": "archive.compress",
+      "name": "Zip the folder",
+      "config": {
+        "sources": ["/path/to/Documents"],
+        "destination": "/path/to/Backups/Documents.zip",
+        "on_conflict": "overwrite"
+      },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "stamp",
+      "type": "files.rename",
+      "name": "Add the date",
+      "config": {
+        "source": "{{ input.path }}",
+        "name": "{name}_{date}",
+        "on_conflict": "overwrite"
+      },
+      "position": { "x": 520, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": {
+        "message": "Backup written to {{ input.path }} ({{ nodes.zip.output.files }} files, {{ round(nodes.zip.output.size / 1048576) }} MB)"
+      },
+      "position": { "x": 780, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->zip:in", "source": "start", "target": "zip" },
+    { "id": "zip:out->stamp:in", "source": "zip", "target": "stamp" },
+    { "id": "stamp:out->report:in", "source": "stamp", "target": "report" }
+  ]
+}

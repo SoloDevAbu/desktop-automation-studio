@@ -1,0 +1,57 @@
+{
+  "name": "Resize the images in a folder",
+  "description": "Makes a smaller copy of every JPEG, PNG and WebP image in a folder, at most 1600 pixels wide, in a \"resized\" subfolder. The originals are not changed. Set the folder first. Trigger: manual; a folder-watch trigger resizes new images as they arrive.",
+  "category": "Images",
+  "nodes": [
+    { "id": "start", "type": "trigger.manual", "position": { "x": 0, "y": 80 } },
+    {
+      "id": "images",
+      "type": "files.list",
+      "name": "Find the images",
+      "config": { "folder": "/path/to/Pictures", "extensions": ["jpg", "jpeg", "png", "webp"] },
+      "position": { "x": 260, "y": 80 }
+    },
+    {
+      "id": "each_image",
+      "type": "logic.loop",
+      "name": "For each image",
+      "config": { "items": "{{ input.files }}" },
+      "position": { "x": 520, "y": 80 }
+    },
+    {
+      "id": "resize",
+      "type": "image.resize",
+      "name": "Resize to 1600 px wide",
+      "config": {
+        "source": "{{ item.path }}",
+        "width": 1600,
+        "destination": "{{ join_path(item.parent, 'resized', item.name) }}",
+        "on_conflict": "overwrite"
+      },
+      "position": { "x": 780, "y": 0 }
+    },
+    {
+      "id": "summary",
+      "type": "util.log",
+      "name": "Summary",
+      "config": { "message": "Resized {{ input.count }} images" },
+      "position": { "x": 780, "y": 160 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->images:in", "source": "start", "target": "images" },
+    { "id": "images:out->each_image:in", "source": "images", "target": "each_image" },
+    {
+      "id": "each_image:item->resize:in",
+      "source": "each_image",
+      "source_port": "item",
+      "target": "resize"
+    },
+    {
+      "id": "each_image:done->summary:in",
+      "source": "each_image",
+      "source_port": "done",
+      "target": "summary"
+    }
+  ]
+}

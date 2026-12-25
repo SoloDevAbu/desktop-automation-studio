@@ -1,0 +1,38 @@
+{
+  "name": "Call a webhook",
+  "description": "Sends a JSON message to a web address and writes the answer to the run log. Works with chat webhooks and automation services: set the URL and change the message in the first step. Trigger: manual; put it at the end of any workflow to be told when it is done.",
+  "category": "Network",
+  "nodes": [
+    {
+      "id": "start",
+      "type": "trigger.manual",
+      "config": { "payload": { "text": "Hello from Desktop Automation Studio" } },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "send",
+      "type": "http.request",
+      "name": "Send the message",
+      "config": {
+        "method": "POST",
+        "url": "https://example.com/webhook",
+        "body_type": "json",
+        "body_json": { "text": "{{ input.text }}" }
+      },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Log the answer",
+      "config": {
+        "message": "Answer {{ input.status }} in {{ input.duration_ms }} ms: {{ input.body }}"
+      },
+      "position": { "x": 520, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->send:in", "source": "start", "target": "send" },
+    { "id": "send:out->report:in", "source": "send", "target": "report" }
+  ]
+}

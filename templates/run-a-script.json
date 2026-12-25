@@ -1,0 +1,38 @@
+{
+  "name": "Run a script and save its output",
+  "description": "Runs a shell command and appends what it prints to a text file, so the file becomes a running record. The example records the computer's name; put your own command in the script step and set the file. Trigger: manual; a schedule trigger makes it a periodic report.",
+  "category": "Scripts",
+  "nodes": [
+    { "id": "start", "type": "trigger.manual", "position": { "x": 0, "y": 0 } },
+    {
+      "id": "script",
+      "type": "script.shell",
+      "name": "Run the command",
+      "config": { "script": "hostname" },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "save",
+      "type": "files.write_text",
+      "name": "Append to the file",
+      "config": {
+        "path": "/path/to/script-output.txt",
+        "content": "{{ input.stdout }}",
+        "on_conflict": "append"
+      },
+      "position": { "x": 520, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": { "message": "Saved {{ input.size }} bytes to {{ input.path }}" },
+      "position": { "x": 780, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->script:in", "source": "start", "target": "script" },
+    { "id": "script:out->save:in", "source": "script", "target": "save" },
+    { "id": "save:out->report:in", "source": "save", "target": "report" }
+  ]
+}

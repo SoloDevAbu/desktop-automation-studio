@@ -1,0 +1,28 @@
+{
+  "name": "Organize a downloads folder",
+  "description": "Sorts the files of a folder into subfolders by type (Images, Documents, Videos, ...). It starts in preview mode: the run log says what would move. Set the folder, check a run, then switch off \"Preview only\". Trigger: manual; a schedule or folder-watch trigger keeps the folder tidy by itself.",
+  "category": "Files",
+  "nodes": [
+    { "id": "start", "type": "trigger.manual", "position": { "x": 0, "y": 0 } },
+    {
+      "id": "organize",
+      "type": "files.organize",
+      "name": "Sort by type",
+      "config": { "folder": "/path/to/Downloads", "by": "type", "dry_run": true },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": {
+        "message": "{{ input.count }} files sorted into {{ len(input.folders) }} folders ({{ input.skipped }} skipped, preview: {{ input.dry_run }})"
+      },
+      "position": { "x": 520, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->organize:in", "source": "start", "target": "organize" },
+    { "id": "organize:out->report:in", "source": "organize", "target": "report" }
+  ]
+}

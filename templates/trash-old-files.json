@@ -1,0 +1,60 @@
+{
+  "name": "Move old files to the trash",
+  "description": "Looks through a folder and moves every file that was not changed for 30 days to the trash, where it can still be restored. Set the folder first; change the number of days in the condition. Trigger: manual; a schedule trigger makes it a weekly clean-up.",
+  "category": "Files",
+  "nodes": [
+    { "id": "start", "type": "trigger.manual", "position": { "x": 0, "y": 80 } },
+    {
+      "id": "files",
+      "type": "files.list",
+      "name": "List the folder",
+      "config": { "folder": "/path/to/Downloads" },
+      "position": { "x": 260, "y": 80 }
+    },
+    {
+      "id": "each_file",
+      "type": "logic.loop",
+      "name": "For each file",
+      "config": { "items": "{{ input.files }}" },
+      "position": { "x": 520, "y": 80 }
+    },
+    {
+      "id": "is_old",
+      "type": "logic.if",
+      "name": "Older than 30 days?",
+      "config": { "condition": "item.modified_ms < now() - 30 * 24 * 60 * 60 * 1000" },
+      "position": { "x": 780, "y": 0 }
+    },
+    {
+      "id": "trash",
+      "type": "files.delete",
+      "name": "Move to the trash",
+      "config": { "path": "{{ item.path }}", "mode": "trash", "ignore_missing": true },
+      "position": { "x": 1040, "y": 0 }
+    },
+    {
+      "id": "summary",
+      "type": "util.log",
+      "name": "Summary",
+      "config": { "message": "Checked {{ input.count }} files" },
+      "position": { "x": 780, "y": 160 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->files:in", "source": "start", "target": "files" },
+    { "id": "files:out->each_file:in", "source": "files", "target": "each_file" },
+    {
+      "id": "each_file:item->is_old:in",
+      "source": "each_file",
+      "source_port": "item",
+      "target": "is_old"
+    },
+    { "id": "is_old:true->trash:in", "source": "is_old", "source_port": "true", "target": "trash" },
+    {
+      "id": "each_file:done->summary:in",
+      "source": "each_file",
+      "source_port": "done",
+      "target": "summary"
+    }
+  ]
+}

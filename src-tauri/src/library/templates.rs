@@ -16,8 +16,19 @@ macro_rules! templates {
 
 /// Every template as `(id, JSON source)`, in the order the library shows them. The id is the
 /// file name without `.json`.
-pub const TEMPLATES: &[(&str, &str)] =
-    templates!["loop-over-a-list", "filter-and-count", "delayed-reminder",];
+pub const TEMPLATES: &[(&str, &str)] = templates![
+    "organize-downloads",
+    "trash-old-files",
+    "resize-images",
+    "zip-folder-with-date",
+    "mirror-folder",
+    "call-a-webhook",
+    "check-a-website",
+    "run-a-script",
+    "loop-over-a-list",
+    "filter-and-count",
+    "delayed-reminder",
+];
 
 /// A ready-made workflow the user can start from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

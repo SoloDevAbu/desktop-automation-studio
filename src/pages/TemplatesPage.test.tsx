@@ -32,7 +32,7 @@ async function openTemplates(): Promise<HTMLElement> {
 describe('Templates page', () => {
   it('lists the templates with categories and previews the first one', async () => {
     const preview = await openTemplates();
-    expect(cards().length).toBeGreaterThanOrEqual(3);
+    expect(cards().length).toBeGreaterThanOrEqual(8);
     expect(cards()).toContain('Filter a list and count');
 
     const categories = screen.getByRole('navigation', { name: 'Template categories' });
@@ -40,7 +40,9 @@ describe('Templates page', () => {
       'aria-pressed',
       'true',
     );
-    expect(within(categories).getByRole('button', { name: /Getting started/ })).toBeVisible();
+    for (const category of ['Getting started', 'Files', 'Images', 'Backup', 'Network', 'Scripts']) {
+      expect(within(categories).getByRole('button', { name: new RegExp(category) })).toBeVisible();
+    }
     expect(within(preview).getByRole('heading', { level: 2 })).toHaveTextContent(cards()[0]!);
   });
 
@@ -65,7 +67,7 @@ describe('Templates page', () => {
     const categories = screen.getByRole('navigation', { name: 'Template categories' });
     fireEvent.click(within(categories).getByRole('button', { name: /Getting started/ }));
     expect(cards().length).toBeGreaterThan(0);
-    expect(cards().length).toBeLessThanOrEqual(all);
+    expect(cards().length).toBeLessThan(all);
 
     fireEvent.click(within(categories).getByRole('button', { name: /All templates/ }));
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search templates' }), {

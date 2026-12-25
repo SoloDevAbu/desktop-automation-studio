@@ -46,7 +46,10 @@ fn templates_on_disk_and_in_the_binary_are_the_same_set() {
 #[test]
 fn every_template_is_complete_and_valid_for_the_real_registry() {
     let registry = build_registry();
-    assert!(TEMPLATES.len() >= 3);
+    assert!(
+        (8..=12).contains(&TEMPLATES.len()),
+        "the library ships 8 to 12 templates"
+    );
     let mut names = BTreeSet::new();
     for (id, source) in TEMPLATES {
         let template = templates::parse(id, source).unwrap_or_else(|err| panic!("{err}"));
@@ -146,7 +149,12 @@ fn run_template(app: &TestApp, template_id: &str) -> Vec<String> {
         "create_from_template",
         json!({ "template_id": template_id }),
     );
-    let _: String = app.invoke("run_workflow", json!({ "id": workflow.id }));
+    run_to_success(app, &workflow.id, template_id)
+}
+
+/// Runs a stored workflow, expects it to succeed and returns its log messages.
+fn run_to_success(app: &TestApp, workflow_id: &str, template_id: &str) -> Vec<String> {
+    let _: String = app.invoke("run_workflow", json!({ "id": workflow_id }));
     let events = app.events_until_finished();
     assert!(
         matches!(
@@ -183,6 +191,109 @@ fn the_logic_templates_run_as_described() {
             "Checked 3 files"
         ]
     );
+}
+
+/// Stores a template with its `/path/to` placeholders pointing into `folder`, runs it and
+/// returns what the nodes and the workflow logged.
+fn run_template_in(app: &TestApp, template_id: &str, folder: &Path) -> Vec<String> {
+    let (_, source) = TEMPLATES
+        .iter()
+        .find(|(id, _)| *id == template_id)
+        .expect("template exists");
+    assert!(
+        source.contains("/path/to"),
+        "{template_id}: has a placeholder path"
+    );
+    let root = folder.to_string_lossy().replace('\\', "/");
+    let template = templates::parse(template_id, &source.replace("/path/to", &root))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let saved: WorkflowSummary =
+        app.invoke("save_workflow", json!({ "workflow": template.workflow }));
+    run_to_success(app, &saved.id, template_id)
+}
+
+#[test]
+fn the_file_templates_work_on_a_real_folder() {
+    let app = test_app();
+    let root = app.data_dir.join("playground");
+    let write = |relative: &str, content: &str| {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().expect("has a parent")).expect("folder");
+        std::fs::write(path, content).expect("file");
+    };
+    write("Downloads/photo.jpg", "not really a photo");
+    write("Downloads/report.pdf", "pdf");
+    write("Downloads/notes.txt", "notes");
+    write("Documents/plan.md", "plan");
+    write("Documents/drafts/idea.txt", "idea");
+
+    // Preview mode: the report says what would happen and nothing moves.
+    let logs = run_template_in(&app, "organize-downloads", &root);
+    assert_eq!(
+        logs.last().map(String::as_str),
+        Some("3 files sorted into 2 folders (0 skipped, preview: true)")
+    );
+    assert!(root.join("Downloads/photo.jpg").is_file());
+
+    // Nothing here is 30 days old, so nothing goes to the trash.
+    let logs = run_template_in(&app, "trash-old-files", &root);
+    assert_eq!(logs.last().map(String::as_str), Some("Checked 3 files"));
+    assert_eq!(
+        std::fs::read_dir(root.join("Downloads"))
+            .expect("folder")
+            .count(),
+        3
+    );
+
+    // The archive ends up with the date in its name, and a second run replaces it.
+    for _ in 0..2 {
+        let logs = run_template_in(&app, "zip-folder-with-date", &root);
+        let report = logs.last().expect("a report");
+        assert!(
+            report.starts_with("Backup written to ") && report.contains("(2 files, 0 MB)"),
+            "{report}"
+        );
+    }
+    let archives: Vec<String> = std::fs::read_dir(root.join("Backups"))
+        .expect("backup folder was created")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(archives.len(), 1, "{archives:?}");
+    let name = &archives[0];
+    assert!(
+        name.starts_with("Documents_20")
+            && name.ends_with(".zip")
+            && name.len() == "Documents_2026-03-14.zip".len(),
+        "{name}"
+    );
+
+    // The copy keeps the folder's name and its contents, also when it runs again.
+    for _ in 0..2 {
+        run_template_in(&app, "mirror-folder", &root);
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("Backups/Documents/drafts/idea.txt")).expect("copied"),
+        "idea"
+    );
+    assert!(!root.join("Backups/Documents (1)").exists());
+
+    // Each run appends the command's output to the file.
+    for _ in 0..2 {
+        let logs = run_template_in(&app, "run-a-script", &root);
+        assert!(
+            logs.last().expect("a report").starts_with("Saved "),
+            "{logs:?}"
+        );
+    }
+    let output = std::fs::read_to_string(root.join("script-output.txt")).expect("written");
+    assert_eq!(output.lines().count(), 2, "{output:?}");
+    assert!(output.lines().all(|line| !line.trim().is_empty()));
+
+    // No images in the folder: the loop has nothing to do and the summary still runs.
+    write("Pictures/readme.txt", "no images here");
+    let logs = run_template_in(&app, "resize-images", &root);
+    assert_eq!(logs.last().map(String::as_str), Some("Resized 0 images"));
 }
 
 // --- file format --------------------------------------------------------------------------------
