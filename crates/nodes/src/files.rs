@@ -514,21 +514,18 @@ struct ListOptions {
 }
 
 fn is_hidden(entry: &fs::DirEntry) -> bool {
-    if entry.file_name().to_string_lossy().starts_with('.') {
-        return true;
-    }
+    let dotted = entry.file_name().to_string_lossy().starts_with('.');
     #[cfg(windows)]
-    {
+    let flagged = {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-        if entry
+        entry
             .metadata()
             .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
-        {
-            return true;
-        }
-    }
-    false
+    };
+    #[cfg(not(windows))]
+    let flagged = false;
+    dotted || flagged
 }
 
 /// Lists `folder`. Returns the matching entries (at most `limit`) and whether more matched.
