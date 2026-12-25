@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/nodes", "crates/triggers", "crates/store", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/SoloDevAbu/desktop-automation-studio"
+publish = false
+
+# Shared versions. Keep feature lists minimal: binary size and idle RAM are budgeted.
+[workspace.dependencies]
+das-core = { path = "crates/core" }
+das-nodes = { path = "crates/nodes" }
+das-triggers = { path = "crates/triggers" }
+das-store = { path = "crates/store" }
+
+rusqlite = { version = "0.44", features = ["bundled"] }
+tokio = { version = "1.55", default-features = false, features = ["rt", "sync", "time"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

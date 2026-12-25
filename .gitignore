@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+target/
+src-tauri/gen/
+
+# Test output
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# Tooling
+*.tsbuildinfo
+.eslintcache
+.vite/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+*.log
+
+# Claude Code worktrees and local settings
+.claude/worktrees/
+.claude/settings.local.json
