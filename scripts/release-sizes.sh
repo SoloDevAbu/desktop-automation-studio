@@ -70,6 +70,7 @@ while IFS= read -r file; do
   case "$file" in *.exe) budget=$installer_budget ;; esac
   note "installer" "$file" "$(size_of "$file")" "$budget"
 done < <(find "$target" -path '*/release/bundle/*' -type f \
+  ! -path '*/bundle/appimage/tools/*' \
   \( -name '*-setup.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) | sort)
 
 if [ "$found_exe" -eq 0 ]; then

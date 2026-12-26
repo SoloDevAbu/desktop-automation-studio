@@ -1,0 +1,37 @@
+{
+  "name": "Resize images dropped into a folder",
+  "description": "Watches a folder for new JPEG, PNG and WebP images and saves a copy at most 1600 pixels wide in a second folder. The originals are not changed. Set both folders, then enable the workflow; keep the output folder outside the watched one. Trigger: folder watch.",
+  "category": "Images",
+  "nodes": [
+    {
+      "id": "watch",
+      "type": "trigger.file_watch",
+      "name": "New image in the folder",
+      "config": { "path": "/path/to/Inbox", "pattern": "*.jpg;*.jpeg;*.png;*.webp" },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "resize",
+      "type": "image.resize",
+      "name": "Resize to 1600 px wide",
+      "config": {
+        "source": "{{ input.path }}",
+        "width": 1600,
+        "destination": "/path/to/Resized/{{ input.name }}",
+        "on_conflict": "rename"
+      },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": { "message": "Resized {{ trigger.name }} to {{ input.path }}" },
+      "position": { "x": 520, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "watch:out->resize:in", "source": "watch", "target": "resize" },
+    { "id": "resize:out->report:in", "source": "resize", "target": "report" }
+  ]
+}

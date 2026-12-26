@@ -1,0 +1,36 @@
+{
+  "name": "Keep a log of when an app starts",
+  "description": "Appends a line with the time to a text file every time a program starts, for example to see how often and when you open it. Set the program's name (as the task manager shows it) and the file, then enable the workflow. Trigger: app started or closed.",
+  "category": "Apps",
+  "nodes": [
+    {
+      "id": "app",
+      "type": "trigger.app_launched",
+      "name": "Notepad starts",
+      "config": { "process": "notepad.exe", "event": "started" },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "note",
+      "type": "files.write_text",
+      "name": "Append a line",
+      "config": {
+        "path": "/path/to/app-log.txt",
+        "content": "{{ input.name }} {{ input.event }} at {{ input.detected_at }}\n",
+        "on_conflict": "append"
+      },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": { "message": "Noted in {{ input.path }}" },
+      "position": { "x": 520, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "app:out->note:in", "source": "app", "target": "note" },
+    { "id": "note:out->report:in", "source": "note", "target": "report" }
+  ]
+}
