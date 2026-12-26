@@ -46,14 +46,16 @@ New-Item -ItemType Directory -Force -Path $work, (Join-Path $work 'watched') | O
 
 function New-TriggerWorkflow([string]$Id, [string]$Name, [string]$TriggerType, [hashtable]$TriggerConfig) {
     $file = Join-Path $work "$Id.json"
-    @{
+    $json = @{
         id = $Id; name = $Name; description = 'Created by scripts/measure-idle.ps1.'; enabled = $true
         nodes = @(
             @{ id = 'trigger'; type = $TriggerType; name = 'Trigger'; config = $TriggerConfig; position = @{ x = 0; y = 0 } },
             @{ id = 'log'; type = 'util.log'; name = 'Log'; config = @{ message = 'fired' }; position = @{ x = 260; y = 0 } }
         )
         edges = @(@{ id = 'trigger:out->log:in'; source = 'trigger'; target = 'log' })
-    } | ConvertTo-Json -Depth 8 | Set-Content -Path $file -Encoding utf8
+    } | ConvertTo-Json -Depth 8
+    # Not Set-Content: Windows PowerShell 5.1 would add a byte order mark, which is not valid JSON.
+    [System.IO.File]::WriteAllText($file, $json)
     $file
 }
 
