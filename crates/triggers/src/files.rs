@@ -56,6 +56,8 @@ use crate::pattern::NamePattern;
 
 /// Whether the OS repeats a file's creation with its later events (FSEvents does).
 const STALE_CREATES: bool = cfg!(target_os = "macos");
+/// How many reported files are remembered to recognise such repeats.
+const REPORTED_KEPT: usize = 10_000;
 /// Shortest wait before a rename's old name is reported as removed, so the new name can arrive.
 const RENAME_PAIRING: Duration = Duration::from_millis(200);
 /// How long after the old name the new name of a rename may arrive.
@@ -401,6 +403,12 @@ pub struct Debouncer {
     /// Paths that appeared under a watch with subfolders and may be folders, with the time to
     /// look at them.
     arrivals: Vec<(PathBuf, Duration)>,
+    /// Size and modification time of the files that were reported as new, where the OS repeats
+    /// creations (see [`Debouncer::settle`]).
+    reported: HashMap<(TriggerKey, PathBuf), (u64, i64)>,
+    reported_order: VecDeque<(TriggerKey, PathBuf)>,
+    /// Treat the OS as one that repeats creations, whatever it is (tests).
+    repeats_creations: bool,
 }
 
 impl Debouncer {
@@ -414,6 +422,8 @@ impl Debouncer {
     pub fn remove(&mut self, key: &TriggerKey) {
         if self.watches.remove(key).is_some() {
             self.pending.retain(|(owner, _), _| owner != key);
+            self.reported.retain(|(owner, _), _| owner != key);
+            self.reported_order.retain(|(owner, _)| owner != key);
         }
         if !self.watches.values().any(|watch| watch.spec.recursive) {
             self.arrivals.clear();
@@ -530,6 +540,10 @@ impl Debouncer {
                 continue;
             }
             let slot = (key.clone(), raw.path.clone());
+            if matches!(raw.kind, RawKind::Remove | RawKind::RenameFrom) {
+                // Whatever has this name next is another file.
+                self.reported.remove(&slot);
+            }
             let debounce = watch.spec.debounce;
             let (change, old_path, rename_from, wait) = match raw.kind {
                 RawKind::Create => (Change::Created, None, false, debounce),
@@ -629,13 +643,20 @@ impl Debouncer {
     }
 
     /// Decides about a due change after looking at the file: fire, wait longer or forget it.
+    ///
+    /// macOS repeats a file's creation with every later event for it, and merely reading a file
+    /// (copying it, for one) is such an event. Taken at its word, a workflow that reads the file
+    /// it was started for would be started for it again, without end. So where the OS does
+    /// this, a file that was already reported as new and is reported as new again is looked
+    /// at: unchanged, nothing happened; changed, it was modified.
     pub fn settle(
         &mut self,
-        candidate: Candidate,
+        mut candidate: Candidate,
         probe: Probe,
         now: Duration,
     ) -> Option<FileFire> {
         let watch = self.watches.get(&candidate.key)?;
+        let repeats = STALE_CREATES || self.repeats_creations;
         let fire = |candidate: Candidate| FileFire {
             key: candidate.key,
             path: candidate.path,
@@ -656,16 +677,37 @@ impl Debouncer {
                 readable,
             } => ((len, modified_ms), readable),
         };
-        if !watch.spec.wait_stable {
-            return Some(fire(candidate));
+        let slot = (candidate.key.clone(), candidate.path.clone());
+        if repeats
+            && matches!(candidate.change, Change::Created | Change::Renamed)
+            && let Some(before) = self.reported.get(&slot)
+        {
+            if *before == stamp {
+                return None;
+            }
+            candidate.change = Change::Modified;
+            candidate.old_path = None;
+            if !watch.spec.wants(Change::Modified) {
+                self.reported.insert(slot, stamp);
+                return None;
+            }
         }
         let unchanged_since = match candidate.stamp {
             Some((before, since)) if before == stamp => Some(since),
             _ => None,
         };
-        if let Some(since) = unchanged_since
-            && (readable || now.saturating_sub(since) >= LOCK_PATIENCE)
-        {
+        let ready = !watch.spec.wait_stable
+            || unchanged_since
+                .is_some_and(|since| readable || now.saturating_sub(since) >= LOCK_PATIENCE);
+        if ready {
+            if repeats && self.reported.insert(slot.clone(), stamp).is_none() {
+                self.reported_order.push_back(slot);
+                while self.reported_order.len() > REPORTED_KEPT {
+                    if let Some(oldest) = self.reported_order.pop_front() {
+                        self.reported.remove(&oldest);
+                    }
+                }
+            }
             return Some(fire(candidate));
         }
         let entry = Pending {
@@ -845,6 +887,63 @@ mod tests {
             .into_iter()
             .filter_map(|candidate| debouncer.settle(candidate, probe, now))
             .collect()
+    }
+
+    /// macOS reports a file as created again whenever something touches it, reading included.
+    #[test]
+    fn a_creation_the_system_repeats_is_not_a_new_file() {
+        let mut d = debouncer(FileSpec {
+            on_modified: false,
+            ..spec()
+        });
+        d.repeats_creations = true;
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(0));
+        assert_eq!(fires(&mut d, ms(500), file(4)).len(), 1);
+
+        // A workflow copied it: the same file, reported as created once more.
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(600));
+        assert!(fires(&mut d, ms(1100), file(4)).is_empty());
+        // Written to: a modification, which this trigger does not react to.
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(2000));
+        assert!(fires(&mut d, ms(2500), file(9)).is_empty());
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(3000));
+        assert!(fires(&mut d, ms(3500), file(9)).is_empty());
+
+        // Deleted and made again: a new file.
+        d.raw(&raw(RawKind::Remove, "/in/a.txt"), ms(4000));
+        d.pop_due(ms(4500));
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(5000));
+        let fired = fires(&mut d, ms(5500), file(9));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].change, Change::Created);
+    }
+
+    #[test]
+    fn a_repeated_creation_of_a_changed_file_is_a_modification() {
+        let mut d = debouncer(spec());
+        d.repeats_creations = true;
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(0));
+        assert_eq!(fires(&mut d, ms(500), file(4))[0].change, Change::Created);
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(1000));
+        let fired = fires(&mut d, ms(1500), file(9));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].change, Change::Modified);
+        // And the same once more is nothing.
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(2000));
+        assert!(fires(&mut d, ms(2500), file(9)).is_empty());
+    }
+
+    /// Where creations are not repeated, a second one is taken at its word.
+    #[test]
+    fn elsewhere_a_second_creation_is_a_new_file() {
+        if STALE_CREATES {
+            return;
+        }
+        let mut d = debouncer(spec());
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(0));
+        assert_eq!(fires(&mut d, ms(500), file(4)).len(), 1);
+        d.raw(&raw(RawKind::Create, "/in/a.txt"), ms(1000));
+        assert_eq!(fires(&mut d, ms(1500), file(4))[0].change, Change::Created);
     }
 
     #[test]

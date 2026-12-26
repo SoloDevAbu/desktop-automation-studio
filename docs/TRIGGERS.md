@@ -51,9 +51,12 @@ watched folders are looked at every 30 s (one `stat` each, only while a folder w
 the same timer looks for a folder that is missing. Saving the workflow or resuming from a pause
 tries at once. A folder that was replaced by another one of the same name is watched afresh.
 
-On macOS the system repeats a file's earlier events with its later ones, so a file that was
-created a moment ago and is then modified can be reported as `created` once more, and a file
-that exists for less than the quiet time can be reported as `removed` without a `created`.
+On macOS the system repeats a file's earlier events with its later ones, and reading a file
+(copying it, for one) counts as a later event. A file that was already reported as new and is
+reported as new again is therefore looked at: if its size and modification time are what they
+were, nothing happened; if they changed, it counts as `modified`. Without this, a workflow that
+copies the file it was started for would be started for it again, without end. A file that
+exists for less than the quiet time can still be reported as `removed` without a `created`.
 
 ### `trigger.schedule` — Schedule
 
