@@ -13,9 +13,19 @@
 //!
 //! # Missed runs
 //!
-//! Nothing is replayed. A run that is found overdue by more than the grace period (the computer
-//! was asleep or off, or the clock was set forward) is skipped, and the schedule continues from
-//! now. A run that is late by less than that fires once.
+//! A run is missed when its due time passes while the computer is asleep or the application is
+//! not running. What happens then is the schedule's choice ([`Missed`]):
+//!
+//! - [`Missed::RunOnce`] (the default of the node): the schedule runs **once** as soon as the
+//!   timetable is looked at again, however many due times went by, and continues from then. For
+//!   this to work across restarts the caller remembers when the schedule last ran and passes it
+//!   to [`Timetable::insert`] as `since`: if a due time lies between then and now the run is due
+//!   at once, otherwise the schedule waits for the time that is left. Without this an "every 24
+//!   hours" schedule would never run on a computer that is restarted every day.
+//! - [`Missed::Skip`]: a run found overdue by more than the grace period is skipped and the
+//!   schedule continues from now. A run that is late by less than that still fires once.
+//!
+//! Never more than one run is made up for.
 //!
 //! # Sleep, resume and clock changes
 //!
@@ -102,6 +112,13 @@ pub fn local_iso(wall_ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// What to do about due times that passed while nobody was looking. See the module documentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missed {
+    Skip,
+    RunOnce,
+}
+
 /// A schedule that is due now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Due {
@@ -114,12 +131,14 @@ pub struct Due {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Poll {
     pub due: Vec<Due>,
-    /// Schedules whose run was skipped because it was overdue by more than the grace period.
+    /// Schedules whose run was skipped because it was overdue by more than the grace period
+    /// ([`Missed::Skip`] only).
     pub missed: Vec<TriggerKey>,
 }
 
 struct Entry {
     plan: Plan,
+    missed: Missed,
     next: Option<i64>,
 }
 
@@ -131,7 +150,7 @@ pub struct Timetable {
     last: Option<Reading>,
 }
 
-fn millis(duration: Duration) -> i64 {
+pub(crate) fn millis(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
@@ -151,16 +170,31 @@ impl Timetable {
 
     /// Arms a schedule. An interval first fires one period from now; a cron schedule at its next
     /// matching time.
-    pub fn insert(&mut self, key: TriggerKey, plan: Plan, now: Reading) {
+    ///
+    /// `since` is when the schedule last ran, or was first armed, in an earlier life of the
+    /// application (wall clock, ms). With [`Missed::RunOnce`] the first due time is counted from
+    /// there, so it may already have passed, in which case the next [`Timetable::poll`] reports
+    /// it. A `since` in the future (the clock was set back) is ignored.
+    pub fn insert(
+        &mut self,
+        key: TriggerKey,
+        plan: Plan,
+        missed: Missed,
+        since: Option<i64>,
+        now: Reading,
+    ) {
+        let from = since
+            .filter(|since| missed == Missed::RunOnce && *since <= now.wall_ms)
+            .unwrap_or(now.wall_ms);
         let next = match &plan {
-            Plan::Every(period) => Some(now.wall_ms.saturating_add(*period)),
-            Plan::Cron(cron) => (self.next_cron)(cron, now.wall_ms),
+            Plan::Every(period) => Some(from.saturating_add(*period)),
+            Plan::Cron(cron) => (self.next_cron)(cron, from),
         };
         if self.entries.is_empty() {
             // Nothing was being tracked: an old reading would look like a clock jump.
             self.last = Some(now);
         }
-        self.entries.insert(key, Entry { plan, next });
+        self.entries.insert(key, Entry { plan, missed, next });
     }
 
     pub fn remove(&mut self, key: &TriggerKey) {
@@ -209,7 +243,9 @@ impl Timetable {
                 continue;
             };
             let late = now.wall_ms - scheduled;
-            if late <= self.grace_ms {
+            let on_time = late <= self.grace_ms;
+            if on_time || entry.missed == Missed::RunOnce {
+                // However many due times went by, this is the one run that makes up for them.
                 poll.due.push(Due {
                     key: key.clone(),
                     scheduled_ms: scheduled,
@@ -219,7 +255,7 @@ impl Timetable {
             }
             entry.next = match &entry.plan {
                 // On time: keep the rhythm. Behind: jump over everything that was missed.
-                Plan::Every(period) if late <= self.grace_ms => {
+                Plan::Every(period) if on_time => {
                     Some(scheduled.saturating_add((late / period + 1).saturating_mul(*period)))
                 }
                 Plan::Every(period) => Some(now.wall_ms.saturating_add(*period)),
@@ -295,7 +331,13 @@ mod tests {
     fn interval_fires_every_period_from_arming() {
         let mut clock = FakeClock::at(1_000_000);
         let mut table = table();
-        table.insert(key("a"), Plan::every_ms(5_000), clock.now());
+        table.insert(
+            key("a"),
+            Plan::every_ms(5_000),
+            Missed::Skip,
+            None,
+            clock.now(),
+        );
         assert_eq!(table.next_for(&key("a")), Some(1_005_000));
         assert_eq!(table.wake_in(clock.now()), Some(Duration::from_secs(5)));
 
@@ -320,7 +362,13 @@ mod tests {
     fn a_late_interval_fires_once_not_once_per_missed_period() {
         let mut clock = FakeClock::at(0);
         let mut table = table();
-        table.insert(key("a"), Plan::every_ms(1_000), clock.now());
+        table.insert(
+            key("a"),
+            Plan::every_ms(1_000),
+            Missed::Skip,
+            None,
+            clock.now(),
+        );
         // 30 s late is inside the grace period: one catch-up run, then back on the grid.
         let poll = table.poll(clock.advance(31_250));
         assert_eq!(poll.due.len(), 1);
@@ -333,8 +381,20 @@ mod tests {
     fn runs_missed_during_sleep_are_skipped() {
         let mut clock = FakeClock::at(utc("2026-06-01T08:00:00Z"));
         let mut table = table();
-        table.insert(key("cron"), cron("0 9 * * *"), clock.now());
-        table.insert(key("every"), Plan::every_ms(600_000), clock.now());
+        table.insert(
+            key("cron"),
+            cron("0 9 * * *"),
+            Missed::Skip,
+            None,
+            clock.now(),
+        );
+        table.insert(
+            key("every"),
+            Plan::every_ms(600_000),
+            Missed::Skip,
+            None,
+            clock.now(),
+        );
         assert_eq!(
             table.next_for(&key("cron")),
             Some(utc("2026-06-01T09:00:00Z"))
@@ -361,11 +421,151 @@ mod tests {
         );
     }
 
+    /// Review finding 6: the computer slept through several due times. One run, not one per
+    /// missed time, and the schedule continues from now.
+    #[test]
+    fn a_schedule_that_slept_through_its_time_runs_once_on_waking() {
+        let mut clock = FakeClock::at(utc("2026-06-01T08:00:00Z"));
+        let mut table = table();
+        let start = clock.now();
+        table.insert(key("cron"), cron("0 9 * * *"), Missed::RunOnce, None, start);
+        let every = Plan::every_ms(6 * 3_600_000);
+        table.insert(key("every"), every, Missed::RunOnce, None, start);
+
+        // Asleep for two days on a system whose monotonic clock stood still.
+        let woke = clock.jump_wall(50 * 3_600_000);
+        assert_eq!(table.wake_in(woke), Some(Duration::ZERO));
+        let poll = table.poll(woke);
+        assert!(poll.missed.is_empty());
+        assert_eq!(
+            poll.due,
+            vec![
+                Due {
+                    key: key("cron"),
+                    scheduled_ms: utc("2026-06-01T09:00:00Z")
+                },
+                Due {
+                    key: key("every"),
+                    scheduled_ms: utc("2026-06-01T14:00:00Z")
+                },
+            ],
+            "each schedule runs once, for the first time it missed"
+        );
+        assert!(table.poll(woke).due.is_empty(), "and only once");
+        assert_eq!(
+            table.next_for(&key("cron")),
+            Some(utc("2026-06-04T09:00:00Z"))
+        );
+        assert_eq!(
+            table.next_for(&key("every")),
+            Some(woke.wall_ms + 6 * 3_600_000)
+        );
+
+        // The same when the monotonic clock kept running during the sleep.
+        let woke = clock.advance(26 * 3_600_000);
+        assert_eq!(table.poll(woke).due.len(), 2);
+        assert!(table.poll(clock.advance(1_000)).due.is_empty());
+    }
+
+    /// Review finding 6: the application was restarted. The time since the last run counts.
+    #[test]
+    fn a_restarted_interval_waits_for_what_is_left_of_its_period() {
+        let day = 24 * 3_600_000;
+        let armed = utc("2026-06-01T09:00:00Z");
+        let plan = || Plan::every_ms(day);
+
+        // Restarted six hours after the schedule was armed: eighteen hours to go, not 24.
+        let mut clock = FakeClock::at(armed + day / 4);
+        let mut table = table();
+        table.insert(key("a"), plan(), Missed::RunOnce, Some(armed), clock.now());
+        assert_eq!(table.next_for(&key("a")), Some(armed + day));
+        assert!(table.poll(clock.now()).due.is_empty());
+        assert!(table.poll(clock.advance(day * 3 / 4 - 1)).due.is_empty());
+        assert_eq!(table.poll(clock.advance(1)).due.len(), 1);
+        assert_eq!(table.next_for(&key("a")), Some(armed + 2 * day));
+    }
+
+    /// Review finding 6: a computer that is switched on for a few hours a day still gets its
+    /// daily run, once, when more than a period has gone by since the last one.
+    #[test]
+    fn a_restarted_schedule_whose_time_has_passed_runs_once_at_once() {
+        let day = 24 * 3_600_000;
+        let last_run = utc("2026-06-01T09:00:00Z");
+
+        // Ten days later.
+        let clock = FakeClock::at(last_run + 10 * day + 3_600_000);
+        let mut table = table();
+        let now = clock.now();
+        let every = Plan::every_ms(day);
+        table.insert(key("every"), every, Missed::RunOnce, Some(last_run), now);
+        let daily = cron("0 9 * * *");
+        table.insert(key("cron"), daily, Missed::RunOnce, Some(last_run), now);
+        assert_eq!(table.wake_in(now), Some(Duration::ZERO));
+        let poll = table.poll(now);
+        assert_eq!(poll.due.len(), 2, "one run each for ten missed days");
+        assert_eq!(poll.due[0].key, key("cron"));
+        assert_eq!(poll.due[0].scheduled_ms, utc("2026-06-02T09:00:00Z"));
+        assert!(table.poll(now).due.is_empty());
+        assert_eq!(table.next_for(&key("every")), Some(now.wall_ms + day));
+        assert_eq!(
+            table.next_for(&key("cron")),
+            Some(utc("2026-06-12T09:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn a_restart_without_a_missed_time_runs_nothing_early() {
+        let last_run = utc("2026-06-01T09:00:00Z");
+        let clock = FakeClock::at(utc("2026-06-01T15:00:00Z"));
+        let mut table = table();
+        let daily = cron("0 9 * * *");
+        let now = clock.now();
+        table.insert(
+            key("cron"),
+            daily.clone(),
+            Missed::RunOnce,
+            Some(last_run),
+            now,
+        );
+        assert!(table.poll(now).due.is_empty());
+        assert_eq!(
+            table.next_for(&key("cron")),
+            Some(utc("2026-06-02T09:00:00Z"))
+        );
+
+        // A schedule that skips missed runs ignores the remembered time.
+        let later = FakeClock::at(utc("2026-06-05T15:00:00Z")).now();
+        table.insert(
+            key("skip"),
+            daily.clone(),
+            Missed::Skip,
+            Some(last_run),
+            later,
+        );
+        assert_eq!(
+            table.next_for(&key("skip")),
+            Some(utc("2026-06-06T09:00:00Z"))
+        );
+        // A remembered time in the future (the clock was set back) is ignored too.
+        let ahead = Some(utc("2026-07-01T09:00:00Z"));
+        table.insert(key("ahead"), daily, Missed::RunOnce, ahead, later);
+        assert_eq!(
+            table.next_for(&key("ahead")),
+            Some(utc("2026-06-06T09:00:00Z"))
+        );
+    }
+
     #[test]
     fn waking_shortly_after_a_due_time_still_fires() {
         let mut clock = FakeClock::at(utc("2026-06-01T08:59:00Z"));
         let mut table = table();
-        table.insert(key("cron"), cron("0 9 * * *"), clock.now());
+        table.insert(
+            key("cron"),
+            cron("0 9 * * *"),
+            Missed::Skip,
+            None,
+            clock.now(),
+        );
         let poll = table.poll(clock.jump_wall(120_000));
         assert_eq!(poll.due[0].scheduled_ms, utc("2026-06-01T09:00:00Z"));
         assert_eq!(
@@ -378,8 +578,20 @@ mod tests {
     fn setting_the_clock_back_recomputes_cron_and_keeps_interval_rhythm() {
         let mut clock = FakeClock::at(utc("2026-06-01T12:00:00Z"));
         let mut table = table();
-        table.insert(key("cron"), cron("0 * * * *"), clock.now());
-        table.insert(key("every"), Plan::every_ms(60_000), clock.now());
+        table.insert(
+            key("cron"),
+            cron("0 * * * *"),
+            Missed::Skip,
+            None,
+            clock.now(),
+        );
+        table.insert(
+            key("every"),
+            Plan::every_ms(60_000),
+            Missed::Skip,
+            None,
+            clock.now(),
+        );
         assert!(table.poll(clock.advance(10_000)).due.is_empty());
 
         // Two hours back. Cron: the next full hour of the new time, not 13:00 of the old one.
@@ -401,9 +613,21 @@ mod tests {
         let clock = FakeClock::at(utc("2026-06-01T12:00:00Z"));
         let mut table = table();
         assert_eq!(table.wake_in(clock.now()), None);
-        table.insert(key("cron"), cron("0 9 1 1 *"), clock.now());
+        table.insert(
+            key("cron"),
+            cron("0 9 1 1 *"),
+            Missed::Skip,
+            None,
+            clock.now(),
+        );
         assert_eq!(table.wake_in(clock.now()), Some(RESYNC));
-        table.insert(key("soon"), Plan::every_ms(1_500), clock.now());
+        table.insert(
+            key("soon"),
+            Plan::every_ms(1_500),
+            Missed::Skip,
+            None,
+            clock.now(),
+        );
         assert_eq!(
             table.wake_in(clock.now()),
             Some(Duration::from_millis(1_500))

@@ -20,9 +20,19 @@ pub fn register(registry: &mut NodeRegistry) {
     registry.register(TriggerNode::new(app_launched()));
 }
 
+/// What the safety limit of a trigger does when it is reached.
+enum Safety {
+    /// Further runs wait their turn (folder watches).
+    Slows(u32),
+    /// The trigger is switched off (hotkeys, app triggers).
+    SwitchesOff(u32),
+    /// No limit: the trigger's rate is its own setting (schedules).
+    None,
+}
+
 /// The guard-rail fields every trigger has, appended after its own fields.
-fn guarded(meta: NodeMeta, default_overlap: &str, default_rate: u32) -> NodeMeta {
-    meta.field(
+fn guarded(meta: NodeMeta, default_overlap: &str, safety: Safety) -> NodeMeta {
+    let meta = meta.field(
         ConfigField::select(
             "overlap",
             "If the previous run is still going",
@@ -36,16 +46,29 @@ fn guarded(meta: NodeMeta, default_overlap: &str, default_rate: u32) -> NodeMeta
         .description(
             "What happens when this trigger fires again before its last run has finished.",
         ),
-    )
-    .field(
-        ConfigField::number("rate_limit", "Safety limit (runs per minute)")
+    );
+    let (label, default, description) = match safety {
+        Safety::None => return meta,
+        Safety::Slows(default) => (
+            "Most runs per minute",
+            default,
+            "When more files than this arrive within a minute, the rest wait their turn; none \
+             is lost and the trigger stays on. This keeps a flood of files, or a workflow that \
+             keeps making files for itself, from taking over the computer. 0 means no limit.",
+        ),
+        Safety::SwitchesOff(default) => (
+            "Safety limit (runs per minute)",
+            default,
+            "If the trigger fires more often than this it is switched off with an error, which \
+             stops a workflow that keeps triggering itself. 0 turns this protection off.",
+        ),
+    };
+    meta.field(
+        ConfigField::number("rate_limit", label)
             .integer()
             .range(Some(0.0), Some(100_000.0))
-            .default(default_rate)
-            .description(
-                "If the trigger fires more often than this it is switched off with an error, \
-                 which stops a workflow that keeps triggering itself. 0 turns this protection off.",
-            ),
+            .default(default)
+            .description(description),
     )
 }
 
@@ -110,7 +133,7 @@ fn file_watch() -> NodeMeta {
         )
         .output_field("folder", "string", "The watched folder.");
     // Every file is its own event: running in parallel (up to the global limit) loses none.
-    guarded(meta, "parallel", 120)
+    guarded(meta, "parallel", Safety::Slows(600))
 }
 
 fn schedule() -> NodeMeta {
@@ -153,10 +176,18 @@ fn schedule() -> NodeMeta {
                 .placeholder("0 9 * * 1-5")
                 .description(
                     "minute hour day-of-month month day-of-week, in this computer's local time. \
-                     An optional sixth field in front gives seconds. Runs missed while the \
-                     computer was off or asleep are skipped.",
+                     An optional sixth field in front gives seconds.",
                 )
                 .show_when("mode", &[json!("cron")]),
+        )
+        .field(
+            ConfigField::boolean("catch_up", "Run once after a missed time")
+                .default(true)
+                .description(
+                    "When a run was missed because the computer was off or asleep, or the \
+                     application was not running, run once as soon as possible. However many \
+                     runs were missed, only one is made up for. Off: missed runs are skipped.",
+                ),
         )
         .output_field(
             "scheduled_at",
@@ -174,7 +205,7 @@ fn schedule() -> NodeMeta {
             "Due time as local ISO 8601 text.",
         )
         .output_field("fired_time", "string", "Start time as local ISO 8601 text.");
-    guarded(meta, "skip", 60)
+    guarded(meta, "skip", Safety::None)
 }
 
 fn hotkey() -> NodeMeta {
@@ -196,7 +227,7 @@ fn hotkey() -> NodeMeta {
             "number",
             "When it was pressed (ms since 1970).",
         );
-    guarded(meta, "skip", 60)
+    guarded(meta, "skip", Safety::SwitchesOff(60))
 }
 
 fn app_launched() -> NodeMeta {
@@ -235,7 +266,7 @@ fn app_launched() -> NodeMeta {
             "number",
             "When the change was noticed (ms since 1970).",
         );
-    guarded(meta, "skip", 60)
+    guarded(meta, "skip", Safety::SwitchesOff(60))
 }
 
 #[cfg(test)]
@@ -252,15 +283,34 @@ mod tests {
             assert!(meta.inputs.is_empty());
             assert!(!meta.description.is_empty() && !meta.icon.is_empty());
             assert!(!meta.output_fields.is_empty(), "{id} documents its payload");
-            for key in ["overlap", "rate_limit"] {
-                assert!(
-                    meta.config.iter().any(|field| field.key == key),
-                    "{id}.{key}"
-                );
-            }
+            let has = |key: &str| meta.config.iter().any(|field| field.key == key);
+            assert!(has("overlap"), "{id}.overlap");
+            // A schedule's rate is its own setting; it has no safety limit to trip.
+            assert_eq!(has("rate_limit"), id != SCHEDULE, "{id}.rate_limit");
+            assert_eq!(has("catch_up"), id == SCHEDULE, "{id}.catch_up");
             for field in &meta.config {
                 assert!(!field.label.is_empty(), "{id}.{} has a label", field.key);
             }
         }
+    }
+
+    /// The form shows the same defaults the manager applies when a setting is left out.
+    #[test]
+    fn the_defaults_in_the_form_are_the_defaults_that_apply() {
+        let mut registry = NodeRegistry::with_builtins();
+        register(&mut registry);
+        let default_of = |id: &str, key: &str| {
+            let meta = registry.meta(id).expect("registered");
+            let field = meta.config.iter().find(|field| field.key == key);
+            field.expect("has the field").default.clone()
+        };
+        assert_eq!(default_of(FILE_WATCH, "rate_limit"), crate::spec::FILE_RATE);
+        assert_eq!(default_of(HOTKEY, "rate_limit"), crate::spec::TRIP_RATE);
+        assert_eq!(
+            default_of(APP_LAUNCHED, "rate_limit"),
+            crate::spec::TRIP_RATE
+        );
+        assert_eq!(default_of(FILE_WATCH, "overlap"), "parallel");
+        assert_eq!(default_of(SCHEDULE, "catch_up"), true);
     }
 }

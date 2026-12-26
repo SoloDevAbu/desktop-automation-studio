@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::apps::{AppEvent, AppSpec};
 use crate::files::FileSpec;
-use crate::gate::{Guard, Overlap};
+use crate::gate::{Guard, Overlap, Pool, RateRule};
 use crate::nodes::{APP_LAUNCHED, FILE_WATCH, HOTKEY, SCHEDULE};
 use crate::pattern::NamePattern;
 use crate::schedule::Plan;
@@ -20,7 +20,11 @@ use crate::schedule::Plan;
 #[derive(Debug, Clone)]
 pub(crate) enum Spec {
     File(FileSpec),
-    Schedule(Plan),
+    Schedule {
+        plan: Plan,
+        /// Run once when a due time was missed (computer off or asleep).
+        catch_up: bool,
+    },
     /// A normalized accelerator, see [`normalize_accelerator`].
     Hotkey(String),
     App(AppSpec),
@@ -124,28 +128,33 @@ fn integer(
     }
 }
 
-fn guard(
-    config: &Map<String, Value>,
-    default_overlap: Overlap,
-    default_rate: u64,
-) -> Result<Guard, ConfigError> {
-    let overlap = match text(config, "overlap")?.as_str() {
-        "" => default_overlap,
-        "skip" => Overlap::Skip,
-        "queue" => Overlap::Queue,
-        "parallel" => Overlap::Parallel,
-        other => {
-            return Err(ConfigError::invalid(
-                "overlap",
-                format!("`{other}` is not one of skip, queue, parallel"),
-            ));
-        }
-    };
-    let rate_limit = integer(config, "rate_limit", default_rate, 0..=100_000)?;
-    Ok(Guard {
-        overlap,
-        rate_limit: u32::try_from(rate_limit).unwrap_or(u32::MAX),
-    })
+/// How long a scheduled or app-triggered run may wait for a free slot.
+pub(crate) const BACKGROUND_MAX_WAIT: Duration = Duration::from_secs(300);
+/// How long a key press may wait: after that the user has moved on.
+pub(crate) const HOTKEY_MAX_WAIT: Duration = Duration::from_secs(10);
+/// Default of the folder watch's "runs per minute": far above any batch a person drops into a
+/// folder, and only ever a delay.
+pub(crate) const FILE_RATE: u64 = 600;
+/// Default trip limit of hotkeys and app triggers, per minute.
+pub(crate) const TRIP_RATE: u64 = 60;
+
+fn overlap(config: &Map<String, Value>, default: Overlap) -> Result<Overlap, ConfigError> {
+    match text(config, "overlap")?.as_str() {
+        "" => Ok(default),
+        "skip" => Ok(Overlap::Skip),
+        "queue" => Ok(Overlap::Queue),
+        "parallel" => Ok(Overlap::Parallel),
+        other => Err(ConfigError::invalid(
+            "overlap",
+            format!("`{other}` is not one of skip, queue, parallel"),
+        )),
+    }
+}
+
+/// The `rate_limit` setting; `None` when it is 0 (off).
+fn rate_limit(config: &Map<String, Value>, default: u64) -> Result<Option<u32>, ConfigError> {
+    let limit = integer(config, "rate_limit", default, 0..=100_000)?;
+    Ok((limit > 0).then(|| u32::try_from(limit).unwrap_or(u32::MAX)))
 }
 
 /// Parses the config of a trigger node of type `type_id`. `None` for types this crate does not
@@ -188,7 +197,14 @@ fn file(config: &Map<String, Value>) -> Result<Parsed, ConfigError> {
     }
     Ok(Parsed {
         spec: Spec::File(spec),
-        guard: guard(config, Overlap::Parallel, 120)?,
+        // Every file is processed: a flood is slowed down, never refused and never dropped for
+        // waiting too long.
+        guard: Guard {
+            overlap: overlap(config, Overlap::Parallel)?,
+            rate: rate_limit(config, FILE_RATE)?.map_or(RateRule::Off, RateRule::Throttle),
+            pool: Pool::Shared,
+            max_wait: None,
+        },
     })
 }
 
@@ -224,8 +240,17 @@ fn schedule(config: &Map<String, Value>) -> Result<Parsed, ConfigError> {
         }
     };
     Ok(Parsed {
-        spec: Spec::Schedule(plan),
-        guard: guard(config, Overlap::Skip, 60)?,
+        spec: Spec::Schedule {
+            plan,
+            catch_up: flag(config, "catch_up", true)?,
+        },
+        // A schedule's rate is its own setting, so there is no rate rule to trip.
+        guard: Guard {
+            overlap: overlap(config, Overlap::Skip)?,
+            rate: RateRule::Off,
+            pool: Pool::Shared,
+            max_wait: Some(BACKGROUND_MAX_WAIT),
+        },
     })
 }
 
@@ -238,7 +263,12 @@ fn hotkey(config: &Map<String, Value>) -> Result<Parsed, ConfigError> {
         .map_err(|message| ConfigError::invalid("shortcut", message))?;
     Ok(Parsed {
         spec: Spec::Hotkey(accelerator),
-        guard: guard(config, Overlap::Skip, 60)?,
+        guard: Guard {
+            overlap: overlap(config, Overlap::Skip)?,
+            rate: rate_limit(config, TRIP_RATE)?.map_or(RateRule::Off, RateRule::Trip),
+            pool: Pool::Interactive,
+            max_wait: Some(HOTKEY_MAX_WAIT),
+        },
     })
 }
 
@@ -265,7 +295,12 @@ fn app(config: &Map<String, Value>) -> Result<Parsed, ConfigError> {
     };
     Ok(Parsed {
         spec: Spec::App(AppSpec::new(&process, event)),
-        guard: guard(config, Overlap::Skip, 60)?,
+        guard: Guard {
+            overlap: overlap(config, Overlap::Skip)?,
+            rate: rate_limit(config, TRIP_RATE)?.map_or(RateRule::Off, RateRule::Trip),
+            pool: Pool::Shared,
+            max_wait: Some(BACKGROUND_MAX_WAIT),
+        },
     })
 }
 
@@ -375,10 +410,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             parsed.guard,
-            Guard {
-                overlap: Overlap::Queue,
-                rate_limit: 0
-            }
+            Guard::plain(Overlap::Queue),
+            "a rate limit of 0 turns the throttle off"
         );
         let Spec::File(spec) = parsed.spec else {
             panic!("file spec")
@@ -404,19 +437,68 @@ mod tests {
         assert_eq!(err.field, "debounce_ms");
     }
 
+    /// Review findings 2, 3 and 8: what each trigger type gets when nothing is configured.
+    #[test]
+    fn default_guards_per_trigger_type() {
+        let guard = |type_id: &str, config: Value| parsed(type_id, config).unwrap().guard;
+        assert_eq!(
+            guard(FILE_WATCH, json!({"path": "/in"})),
+            Guard {
+                overlap: Overlap::Parallel,
+                rate: RateRule::Throttle(600),
+                pool: Pool::Shared,
+                max_wait: None,
+            },
+            "files are slowed down, never refused and never too old"
+        );
+        // A schedule has no rate rule at all, whatever an older workflow file says.
+        for config in [
+            json!({}),
+            json!({"every": 1, "unit": "seconds", "rate_limit": 60}),
+        ] {
+            assert_eq!(
+                guard(SCHEDULE, config),
+                Guard {
+                    overlap: Overlap::Skip,
+                    rate: RateRule::Off,
+                    pool: Pool::Shared,
+                    max_wait: Some(Duration::from_secs(300)),
+                }
+            );
+        }
+        assert_eq!(
+            guard(HOTKEY, json!({"shortcut": "Ctrl+Alt+K"})),
+            Guard {
+                overlap: Overlap::Skip,
+                rate: RateRule::Trip(60),
+                pool: Pool::Interactive,
+                max_wait: Some(Duration::from_secs(10)),
+            }
+        );
+        assert_eq!(
+            guard(APP_LAUNCHED, json!({"process": "notepad", "rate_limit": 5})),
+            Guard {
+                overlap: Overlap::Skip,
+                rate: RateRule::Trip(5),
+                pool: Pool::Shared,
+                max_wait: Some(Duration::from_secs(300)),
+            }
+        );
+    }
+
     #[test]
     fn schedule_modes() {
-        let Spec::Schedule(plan) = parsed(SCHEDULE, json!({})).unwrap().spec else {
+        let Spec::Schedule { plan, catch_up } = parsed(SCHEDULE, json!({})).unwrap().spec else {
             panic!("schedule");
         };
         assert_eq!(plan.interval_ms(), Some(300_000));
-        let Spec::Schedule(plan) = parsed(SCHEDULE, json!({"every": 2, "unit": "hours"}))
-            .unwrap()
-            .spec
-        else {
+        assert!(catch_up, "missed runs are made up for by default");
+        let config = json!({"every": 2, "unit": "hours", "catch_up": false});
+        let Spec::Schedule { plan, catch_up } = parsed(SCHEDULE, config).unwrap().spec else {
             panic!("schedule");
         };
         assert_eq!(plan.interval_ms(), Some(7_200_000));
+        assert!(!catch_up);
         assert!(parsed(SCHEDULE, json!({"mode": "cron", "cron": "0 9 * * 1-5"})).is_ok());
 
         let err = parsed(SCHEDULE, json!({"mode": "cron"})).unwrap_err();

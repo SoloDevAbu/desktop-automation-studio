@@ -21,6 +21,20 @@
 //! disappears again within the quiet time causes nothing. Folders themselves never fire (but a
 //! removed folder cannot be told from a removed file and does).
 //!
+//! # Folders moved or copied in
+//!
+//! Moving a folder into a watched folder is one event for the folder and none for the files in
+//! it. So when something appears under a watch that includes subfolders, and it turns out to be a
+//! folder, the folder is read once ([`walk_files`]) and every file in it counts as created. The
+//! same catches files copied into a new subfolder faster than the OS starts reporting on it.
+//!
+//! # A watched folder that disappears
+//!
+//! The OS stops reporting when the watched folder itself is deleted, renamed or unmounted, and
+//! not every OS says so. [`RootId`] tells whether the folder at a path is still the one being
+//! watched; the manager compares it when an event names the folder, when the watcher reports an
+//! error, and on a slow timer.
+//!
 //! # Waiting for a complete file
 //!
 //! With "wait until the file is complete" a file fires only once its size and modification time
@@ -29,9 +43,9 @@
 //! Each look is one `stat` and one open of a single file, and only files with a pending change
 //! are looked at.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
@@ -50,6 +64,70 @@ const RENAME_WINDOW: Duration = Duration::from_secs(2);
 const MIN_SETTLE: Duration = Duration::from_millis(250);
 /// A file that cannot be opened but has not changed for this long fires anyway.
 pub const LOCK_PATIENCE: Duration = Duration::from_secs(30);
+/// Most entries [`walk_files`] looks at in one folder that was moved in.
+pub const WALK_LIMIT: usize = 20_000;
+/// Deepest level of subfolders [`walk_files`] follows.
+const WALK_DEPTH: usize = 32;
+
+/// The files in `folder` and its subfolders, without following links. Empty when `folder` is
+/// not a folder. Stops after [`WALK_LIMIT`] entries, so a huge tree costs a bounded amount of
+/// work; what lies beyond is not reported.
+pub fn walk_files(folder: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut seen = 0;
+    let mut todo = VecDeque::from([(folder.to_path_buf(), 0_usize)]);
+    while let Some((dir, depth)) = todo.pop_front() {
+        // `symlink_metadata` semantics: `file_type` of an entry does not follow links, and the
+        // start folder is only read if it is a real folder.
+        if depth == 0 && !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return files;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > WALK_LIMIT {
+                return files;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if depth < WALK_DEPTH {
+                    todo.push_back((entry.path(), depth + 1));
+                }
+            } else if kind.is_file() {
+                files.push(entry.path());
+            }
+        }
+    }
+    files
+}
+
+/// Tells one folder from another that later has the same path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootId {
+    created: Option<SystemTime>,
+    /// Device and inode on Unix; zero elsewhere.
+    node: (u64, u64),
+}
+
+/// Identifies the folder at `path`. `None` when there is no folder there (any more).
+pub fn root_id(path: &Path) -> Option<RootId> {
+    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_dir())?;
+    #[cfg(unix)]
+    let node = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let node = (0, 0);
+    Some(RootId {
+        created: meta.created().ok(),
+        node,
+    })
+}
 
 /// Settings of one folder watch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,6 +398,9 @@ pub struct Debouncer {
     pending: HashMap<(TriggerKey, PathBuf), Pending>,
     /// The old name of the rename in progress, and when it was seen.
     last_from: Option<(PathBuf, Duration)>,
+    /// Paths that appeared under a watch with subfolders and may be folders, with the time to
+    /// look at them.
+    arrivals: Vec<(PathBuf, Duration)>,
 }
 
 impl Debouncer {
@@ -333,6 +414,63 @@ impl Debouncer {
     pub fn remove(&mut self, key: &TriggerKey) {
         if self.watches.remove(key).is_some() {
             self.pending.retain(|(owner, _), _| owner != key);
+        }
+        if !self.watches.values().any(|watch| watch.spec.recursive) {
+            self.arrivals.clear();
+        }
+    }
+
+    /// Rewrites a path given in terms of a watched folder as it was configured into the form
+    /// events are reported in (see [`resolve_root`]), so the two can be compared.
+    pub fn as_reported(&self, path: &str) -> String {
+        let given = Path::new(path);
+        for watch in self.watches.values() {
+            if watch.spec.folder != watch.root
+                && let Ok(rest) = given.strip_prefix(&watch.spec.folder)
+            {
+                return text(&watch.root.join(rest));
+            }
+        }
+        path.to_owned()
+    }
+
+    /// Whether `path` is one of the watched folders itself.
+    pub fn is_root(&self, path: &Path) -> bool {
+        self.watches.values().any(|watch| watch.root == path)
+    }
+
+    /// Removes and returns the paths that appeared under a watch with subfolders and should now
+    /// be looked at: those that are folders are read with [`walk_files`] and their files handed
+    /// to [`Debouncer::found`].
+    pub fn take_arrivals(&mut self, now: Duration) -> Vec<PathBuf> {
+        let mut due = Vec::new();
+        self.arrivals.retain(|(path, at)| {
+            let ready = *at <= now;
+            if ready {
+                due.push(path.clone());
+            }
+            !ready
+        });
+        due
+    }
+
+    /// Reports a file found inside a folder that was moved or copied in. It counts as created
+    /// unless a change of it is already pending (its own event came too).
+    pub fn found(&mut self, path: &Path, now: Duration) {
+        for (key, watch) in &self.watches {
+            let slot = (key.clone(), path.to_path_buf());
+            if !watch.covers(path) || self.pending.contains_key(&slot) {
+                continue;
+            }
+            let entry = Pending {
+                change: Change::Created,
+                old_path: None,
+                rename_from: false,
+                seen_at: now,
+                due: now + watch.spec.debounce,
+                stamp: None,
+            };
+            self.pending.insert(slot, entry);
         }
     }
 
@@ -375,6 +513,16 @@ impl Debouncer {
         };
         if raw.kind == RawKind::RenameFrom {
             self.last_from = Some((raw.path.clone(), now));
+        }
+        // Whatever its name: a folder that appears may bring files with it.
+        if matches!(raw.kind, RawKind::Create | RawKind::RenameTo)
+            && self.watches.values().any(|watch| {
+                watch.spec.recursive && raw.path != watch.root && raw.path.starts_with(&watch.root)
+            })
+            && !self.arrivals.iter().any(|(path, _)| *path == raw.path)
+        {
+            // A moment later, so files copied in right behind it are there to be found.
+            self.arrivals.push((raw.path.clone(), now + MIN_SETTLE));
         }
 
         for (key, watch) in &self.watches {
@@ -438,7 +586,12 @@ impl Debouncer {
 
     /// When the next pending change is due (monotonic).
     pub fn next_due(&self) -> Option<Duration> {
-        self.pending.values().map(|pending| pending.due).min()
+        let arrivals = self.arrivals.iter().map(|(_, at)| *at);
+        self.pending
+            .values()
+            .map(|pending| pending.due)
+            .chain(arrivals)
+            .min()
     }
 
     /// Removes and returns the changes whose quiet time is over at `now`. Changes of a kind the
@@ -533,6 +686,8 @@ impl Debouncer {
 pub struct Watcher {
     inner: Option<RecommendedWatcher>,
     watched: BTreeMap<PathBuf, bool>,
+    /// Which folder each watch was put on.
+    ids: BTreeMap<PathBuf, Option<RootId>>,
 }
 
 impl Watcher {
@@ -543,6 +698,28 @@ impl Watcher {
 
     pub fn is_empty(&self) -> bool {
         self.watched.is_empty()
+    }
+
+    /// The watched folders and what each was when its watch was set up.
+    pub fn roots(&self) -> Vec<(PathBuf, Option<RootId>)> {
+        self.watched
+            .keys()
+            .map(|root| (root.clone(), self.ids.get(root).copied().flatten()))
+            .collect()
+    }
+
+    /// Gives up the watch on `root`, whose folder is gone or was replaced. The next
+    /// [`Watcher::sync`] sets up a new one if the folder is still wanted.
+    pub fn forget(&mut self, root: &Path) {
+        if self.watched.remove(root).is_some() {
+            if let Some(watcher) = &mut self.inner {
+                let _ = watcher.unwatch(root);
+            }
+            self.ids.remove(root);
+        }
+        if self.watched.is_empty() {
+            self.inner = None;
+        }
     }
 
     /// Makes the OS watches match `wanted` (folder → recursive). `handler` receives the events
@@ -568,6 +745,7 @@ impl Watcher {
                 let _ = watcher.unwatch(&root);
             }
             self.watched.remove(&root);
+            self.ids.remove(&root);
         }
 
         let missing: Vec<(&PathBuf, bool)> = wanted
@@ -597,6 +775,7 @@ impl Watcher {
             match watcher.watch(root, mode) {
                 Ok(()) => {
                     self.watched.insert(root.clone(), recursive);
+                    self.ids.insert(root.clone(), root_id(root));
                 }
                 Err(err) => failed.push((
                     root.clone(),
@@ -1034,5 +1213,120 @@ mod tests {
                 .unwrap_err()
                 .contains("does not exist")
         );
+    }
+
+    fn recursive(pattern: &str) -> FileSpec {
+        FileSpec {
+            recursive: true,
+            pattern: NamePattern::parse(pattern),
+            ..spec()
+        }
+    }
+
+    /// Review finding 7: a folder that appears under a watch with subfolders is looked at,
+    /// whatever its name, and the files found in it count as created.
+    #[test]
+    fn files_in_a_folder_that_was_moved_in_count_as_created() {
+        let mut d = debouncer(recursive("*.jpg"));
+        d.raw(&raw(RawKind::RenameTo, "/in/album"), ms(0));
+        assert_eq!(d.pending(), 0, "the folder itself does not match *.jpg");
+        assert_eq!(d.next_due(), Some(ms(250)));
+        assert!(d.take_arrivals(ms(249)).is_empty());
+        assert_eq!(d.take_arrivals(ms(250)), vec![PathBuf::from("/in/album")]);
+        assert!(d.take_arrivals(ms(300)).is_empty(), "looked at once");
+
+        // What reading the folder found.
+        for name in [
+            "/in/album/a.jpg",
+            "/in/album/deep/b.jpg",
+            "/in/album/notes.txt",
+        ] {
+            d.found(Path::new(name), ms(260));
+        }
+        let fired = fires(&mut d, ms(760), file(10));
+        let paths: Vec<_> = fired.iter().map(|fire| fire.path.clone()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/in/album/a.jpg"),
+                PathBuf::from("/in/album/deep/b.jpg")
+            ]
+        );
+        assert!(fired.iter().all(|fire| fire.change == Change::Created));
+    }
+
+    #[test]
+    fn a_file_found_in_a_new_folder_does_not_fire_twice_when_its_own_event_came_too() {
+        let mut d = debouncer(recursive(""));
+        d.raw(&raw(RawKind::Create, "/in/sub"), ms(0));
+        d.raw(&raw(RawKind::RenameTo, "/in/sub/a.txt"), ms(10));
+        assert_eq!(d.take_arrivals(ms(300)).len(), 2);
+        d.found(Path::new("/in/sub/a.txt"), ms(300));
+        d.found(Path::new("/in/sub/b.txt"), ms(300));
+        // The folder's own pending change is dropped when it turns out to be a folder.
+        let fired: Vec<_> = d
+            .pop_due(ms(900))
+            .into_iter()
+            .filter_map(|candidate| {
+                let probe = if candidate.path.ends_with("sub") {
+                    Probe::Folder
+                } else {
+                    file(1)
+                };
+                d.settle(candidate, probe, ms(900))
+            })
+            .collect();
+        assert_eq!(fired.len(), 2);
+        assert_eq!(fired[0].path, PathBuf::from("/in/sub/a.txt"));
+        assert_eq!(fired[0].change, Change::Created, "its own event is kept");
+        assert_eq!(fired[1].path, PathBuf::from("/in/sub/b.txt"));
+    }
+
+    #[test]
+    fn without_subfolders_nothing_is_looked_at() {
+        let mut d = debouncer(spec());
+        d.raw(&raw(RawKind::Create, "/in/sub"), ms(0));
+        d.raw(&raw(RawKind::Create, "/elsewhere/sub"), ms(0));
+        assert!(d.take_arrivals(ms(10_000)).is_empty());
+        assert!(d.is_root(Path::new("/in")) && !d.is_root(Path::new("/in/sub")));
+    }
+
+    #[test]
+    fn walk_files_lists_the_files_below_a_folder() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("album");
+        std::fs::create_dir_all(root.join("deep/er")).expect("folders");
+        for name in ["a.jpg", "deep/b.jpg", "deep/er/c.jpg"] {
+            std::fs::write(root.join(name), b"x").expect("writes");
+        }
+        let mut found = walk_files(&root);
+        found.sort();
+        assert_eq!(
+            found,
+            vec![
+                root.join("a.jpg"),
+                root.join("deep").join("b.jpg"),
+                root.join("deep").join("er").join("c.jpg")
+            ]
+        );
+        assert!(walk_files(&root.join("a.jpg")).is_empty(), "not a folder");
+        assert!(walk_files(&root.join("missing")).is_empty());
+    }
+
+    /// Review finding 4: a folder that was deleted and made again is not the folder that was
+    /// being watched.
+    #[test]
+    fn root_id_tells_a_folder_from_its_replacement() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("inbox");
+        assert_eq!(root_id(&root), None);
+        std::fs::create_dir(&root).expect("creates");
+        let first = root_id(&root).expect("a folder");
+        assert_eq!(root_id(&root), Some(first));
+
+        std::fs::remove_dir(&root).expect("removes");
+        assert_eq!(root_id(&root), None);
+        std::fs::write(&root, b"a file now").expect("writes");
+        assert_eq!(root_id(&root), None, "a file is not a folder");
     }
 }

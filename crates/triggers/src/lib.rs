@@ -29,8 +29,9 @@ mod spec;
 pub use clock::{Clock, Reading, SystemClock};
 pub use gate::{Limits, Overlap};
 pub use manager::{
-    EngineLauncher, Fire, HotkeyBackend, Launcher, ManagerOptions, RunFuture, TriggerManager,
-    TriggerState, TriggerStatus,
+    DEFAULT_ROOT_CHECK, EngineLauncher, Fire, HotkeyBackend, Launcher, MARK_MIN_GAP,
+    ManagerOptions, RunFuture, ScheduleMark, ScheduleMemory, TriggerManager, TriggerState,
+    TriggerStatus,
 };
 pub use nodes::{APP_LAUNCHED, FILE_WATCH, HOTKEY, SCHEDULE, register};
 pub use pattern::NamePattern;

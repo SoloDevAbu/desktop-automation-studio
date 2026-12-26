@@ -1,7 +1,7 @@
 //! The trigger manager end to end: real file events in a temporary folder, a real timer, and
 //! fakes for the parts that need a desktop (hotkeys, the process list).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -11,8 +11,9 @@ use das_core::{
 };
 use das_triggers::apps::{ProcessLister, normalize_process_name};
 use das_triggers::{
-    APP_LAUNCHED, EngineLauncher, FILE_WATCH, Fire, HOTKEY, HotkeyBackend, Launcher, Limits,
-    ManagerOptions, RunFuture, SCHEDULE, TriggerManager, TriggerState, TriggerStatus,
+    APP_LAUNCHED, Clock, EngineLauncher, FILE_WATCH, Fire, HOTKEY, HotkeyBackend, Launcher, Limits,
+    ManagerOptions, Reading, RunFuture, SCHEDULE, ScheduleMark, ScheduleMemory, TriggerKey,
+    TriggerManager, TriggerState, TriggerStatus,
 };
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -32,6 +33,9 @@ struct Recorder {
     hold: Mutex<bool>,
     held: Mutex<Vec<oneshot::Sender<()>>>,
     fail_with: Mutex<Option<String>>,
+    /// Every run writes one more file next to the file that started it, and reports it as
+    /// produced.
+    feed: Mutex<bool>,
 }
 
 impl Recorder {
@@ -61,15 +65,27 @@ impl Launcher for RecorderLauncher {
         if let Some(message) = self.0.fail_with.lock().unwrap().clone() {
             return Err(message);
         }
-        self.0.fires.lock().unwrap().push(fire.clone());
+        let number = {
+            let mut fires = self.0.fires.lock().unwrap();
+            fires.push(fire.clone());
+            fires.len()
+        };
+        let mut produced = Vec::new();
+        if *self.0.feed.lock().unwrap() {
+            let folder = PathBuf::from(fire.payload["parent"].as_str().unwrap());
+            let path = folder.join(format!("copy-{number}.txt"));
+            std::fs::write(&path, b"x").unwrap();
+            produced.push(path.to_string_lossy().into_owned());
+        }
         if *self.0.hold.lock().unwrap() {
             let (tx, rx) = oneshot::channel();
             self.0.held.lock().unwrap().push(tx);
             Ok(Box::pin(async move {
                 let _ = rx.await;
+                produced
             }))
         } else {
-            Ok(Box::pin(async {}))
+            Ok(Box::pin(async move { produced }))
         }
     }
 }
@@ -133,18 +149,72 @@ struct Fixture {
     processes: Arc<Mutex<Vec<String>>>,
 }
 
+/// A clock that only moves when the test says so; both clocks move together.
+struct FakeClock(Mutex<Reading>);
+
+impl FakeClock {
+    fn at(wall_ms: i64) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Reading {
+            wall_ms,
+            mono: Duration::ZERO,
+        })))
+    }
+
+    fn advance(&self, by: Duration) {
+        let mut now = self.0.lock().unwrap();
+        now.wall_ms += i64::try_from(by.as_millis()).unwrap();
+        now.mono += by;
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Reading {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// What a real application keeps in its settings table.
+#[derive(Default)]
+struct FakeMemory(Mutex<HashMap<TriggerKey, ScheduleMark>>);
+
+impl FakeMemory {
+    fn mark(&self, workflow: &str, node: &str) -> Option<ScheduleMark> {
+        let key = TriggerKey::new(workflow, node);
+        self.0.lock().unwrap().get(&key).cloned()
+    }
+}
+
+impl ScheduleMemory for FakeMemory {
+    fn load(&self, key: &TriggerKey) -> Option<ScheduleMark> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
+
+    fn save(&self, key: &TriggerKey, mark: &ScheduleMark) {
+        self.0.lock().unwrap().insert(key.clone(), mark.clone());
+    }
+
+    fn forget(&self, key: &TriggerKey) {
+        self.0.lock().unwrap().remove(key);
+    }
+}
+
 fn fixture_with(limits: Limits) -> Fixture {
+    fixture_from(|options| options.limits = limits)
+}
+
+fn fixture_from(adjust: impl FnOnce(&mut ManagerOptions)) -> Fixture {
     let runtime = runtime();
     let recorder = Arc::new(Recorder::default());
     let hotkeys = Arc::new(FakeHotkeys::default());
     let processes = Arc::new(Mutex::new(Vec::new()));
-    let options = ManagerOptions {
-        limits,
+    let mut options = ManagerOptions {
         hotkeys: Some(hotkeys.clone()),
         processes: Box::new(FakeProcesses(processes.clone())),
         app_poll: Duration::from_millis(20),
+        root_check: Duration::from_millis(100),
         ..ManagerOptions::default()
     };
+    adjust(&mut options);
     let manager = TriggerManager::spawn(
         runtime.handle(),
         Arc::new(RecorderLauncher(recorder.clone())),
@@ -598,8 +668,9 @@ fn overlap_policies_skip_queue_and_run_in_parallel() {
 
 #[test]
 fn the_global_cap_makes_further_runs_wait_their_turn() {
+    // Hotkeys have slots of their own.
     let fx = fixture_with(Limits {
-        max_concurrent: 2,
+        max_interactive: 2,
         ..Limits::default()
     });
     fx.manager.set_workflow(workflow(
@@ -652,6 +723,8 @@ fn a_trigger_that_fires_too_often_is_switched_off_with_an_explanation() {
     assert_eq!(fx.recorder.count(), 4);
 }
 
+/// The second half of review finding 1: a workflow that does write into the folder it watches is
+/// still stopped.
 #[test]
 fn a_workflow_that_writes_into_its_own_folder_is_stopped() {
     let fx = fixture_with(Limits {
@@ -659,85 +732,377 @@ fn a_workflow_that_writes_into_its_own_folder_is_stopped() {
         ..Limits::default()
     });
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().to_path_buf();
-    // Queued, so each run is started by exactly the file the run before it wrote.
-    let node = watch_node(&folder)
-        .with("wait_stable", false)
-        .with("overlap", "queue");
+    let node = watch_node(dir.path()).with("wait_stable", false);
     fx.manager.set_workflow(workflow("wf", node));
     assert_eq!(fx.one_status().state, TriggerState::Active);
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stopped =
-        |stop: &Arc<std::sync::atomic::AtomicBool>| stop.load(std::sync::atomic::Ordering::SeqCst);
 
-    // The "workflow": every run writes one more file into the watched folder.
-    let recorder = fx.recorder.clone();
-    let writer_stop = stop.clone();
-    let writer = std::thread::spawn(move || {
-        let mut written = 0;
-        while !stopped(&writer_stop) {
-            let runs = recorder.count();
-            if runs > written {
-                written = runs;
-                std::fs::write(folder.join(format!("copy-{written}.txt")), b"x").unwrap();
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    });
-    fx.recorder.hold(true);
-    let recorder = fx.recorder.clone();
-    let releaser_stop = stop.clone();
-    let releaser = std::thread::spawn(move || {
-        while !stopped(&releaser_stop) {
-            // Each run lasts long enough for the file it wrote to be noticed.
-            std::thread::sleep(Duration::from_millis(150));
-            if !recorder.held.lock().unwrap().is_empty() {
-                recorder.release();
-            }
-        }
-    });
-
+    // The "workflow": every run writes one more file into the watched folder and says so.
+    *fx.recorder.feed.lock().unwrap() = true;
     std::fs::write(dir.path().join("first.txt"), b"x").unwrap();
-    let tripped = || {
+
+    fx.wait_for("the loop to be stopped", || {
         fx.manager
             .status()
             .first()
-            .is_some_and(|s| s.state == TriggerState::Error)
-    };
-    let start = Instant::now();
-    while !tripped() && start.elapsed() < PATIENCE {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    if !tripped() {
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        panic!(
-            "the loop was never stopped after {} runs",
-            fx.recorder.count()
-        );
-    }
-    let status = fx.manager.status().remove(0);
-    assert!(status.message.unwrap().contains("trigger itself"));
+            .is_some_and(|status| status.state == TriggerState::Error)
+    });
+    let status = fx.one_status();
+    assert!(status.message.unwrap().contains("triggers itself"));
     assert_eq!(fx.recorder.count(), 5, "generations 0 to 4 ran");
-    stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    writer.join().unwrap();
-    releaser.join().unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(fx.recorder.count(), 5, "and nothing after that");
 }
 
+/// Review finding 1: files that keep arriving from outside while runs are going are not a loop.
+/// (With the chain limit at 2, the fourth file used to switch the trigger off.)
 #[test]
-fn a_burst_of_files_all_run_without_tripping_loop_protection() {
+fn a_steady_stream_of_files_from_outside_is_not_mistaken_for_a_loop() {
+    let fx = fixture_with(Limits {
+        max_chain: 2,
+        ..Limits::default()
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let node = watch_node(dir.path()).with("wait_stable", false);
+    fx.manager.set_workflow(workflow("wf", node));
+    assert_eq!(fx.one_status().state, TriggerState::Active);
+
+    fx.recorder.hold(true);
+    for n in 0..12 {
+        // Each file appears while the run for the file before it is still going.
+        std::fs::write(dir.path().join(format!("in-{n:02}.csv")), b"x").unwrap();
+        fx.wait_for_fires(n + 1);
+        if n > 0 {
+            fx.recorder.release();
+        }
+    }
+    let status = fx.one_status();
+    assert_eq!(
+        (status.state, status.fired, status.skipped, status.message),
+        (TriggerState::Active, 12, 0, None)
+    );
+}
+
+/// Review finding 2: a big batch dropped into the folder at once is processed completely, and
+/// the trigger stays on.
+#[test]
+fn five_hundred_files_dropped_at_once_all_run() {
     let fx = fixture();
     let dir = tempfile::tempdir().unwrap();
     fx.manager
         .set_workflow(workflow("wf", watch_node(dir.path())));
     assert_eq!(fx.one_status().state, TriggerState::Active);
-    for n in 0..40 {
-        std::fs::write(dir.path().join(format!("file-{n:02}.txt")), b"data").unwrap();
+    for n in 0..500 {
+        std::fs::write(dir.path().join(format!("file-{n:03}.txt")), b"data").unwrap();
     }
-    let fires = fx.wait_for_fires(40);
+    let fires = fx.wait_for_fires(500);
     let names: BTreeSet<String> = fires.iter().map(file_name).collect();
-    assert_eq!(names.len(), 40);
+    assert_eq!(names.len(), 500);
+    std::thread::sleep(Duration::from_millis(300));
     let status = fx.one_status();
-    assert_eq!((status.state, status.skipped), (TriggerState::Active, 0));
+    assert_eq!(
+        (status.state, status.fired, status.skipped, status.message),
+        (TriggerState::Active, 500, 0, None)
+    );
+}
+
+/// Review finding 3: a schedule that runs every second, with nothing else configured, keeps
+/// running. (Its sixty-first run used to switch it off.)
+#[test]
+fn an_every_second_schedule_runs_for_ten_minutes_without_tripping() {
+    let clock = FakeClock::at(1_780_000_000_000);
+    let fx = fixture_from(|options| options.clock = clock.clone());
+    let node = NodeInstance::new("tick", SCHEDULE)
+        .with("every", 1)
+        .with("unit", "seconds");
+    fx.manager.set_workflow(workflow("wf", node));
+    assert_eq!(fx.one_status().state, TriggerState::Active);
+
+    for second in 1..=600 {
+        clock.advance(Duration::from_secs(1));
+        let status = fx.one_status();
+        assert_eq!(status.state, TriggerState::Active, "second {second}");
+        assert_eq!(status.fired + status.skipped, second);
+        // The run ends at once, but word of that reaches the manager from another thread. A
+        // due time that beats it there is skipped ("previous run still going"), not a trip.
+        std::thread::yield_now();
+    }
+    let status = fx.one_status();
+    assert_eq!(status.state, TriggerState::Active);
+    assert!(status.fired >= 500, "{status:?}");
+    assert_eq!(fx.recorder.count(), status.fired as usize);
+}
+
+/// Review finding 4: the watched folder is deleted and made again.
+#[test]
+fn a_watched_folder_that_disappears_is_reported_and_picked_up_again() {
+    let fx = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("inbox");
+    std::fs::create_dir(&folder).unwrap();
+    fx.manager.set_workflow(workflow("wf", watch_node(&folder)));
+    assert_eq!(fx.one_status().state, TriggerState::Active);
+    std::fs::write(folder.join("before.txt"), b"x").unwrap();
+    fx.wait_for_fires(1);
+
+    std::fs::remove_dir_all(&folder).unwrap();
+    fx.wait_for("the missing folder to be noticed", || {
+        fx.one_status().state == TriggerState::Error
+    });
+    let message = fx.one_status().message.unwrap();
+    assert!(message.contains("no longer there"), "{message}");
+
+    std::fs::create_dir(&folder).unwrap();
+    fx.wait_for("the folder to be watched again", || {
+        fx.one_status().state == TriggerState::Active
+    });
+    assert_eq!(fx.one_status().message, None);
+    std::fs::write(folder.join("after.txt"), b"x").unwrap();
+    fx.wait_for("a file in the new folder to fire", || {
+        fx.recorder
+            .fires()
+            .iter()
+            .any(|fire| file_name(fire) == "after.txt")
+    });
+}
+
+/// Review finding 4: a folder that is not there yet (a drive that is not plugged in) is watched
+/// as soon as it appears, without saving the workflow again.
+#[test]
+fn a_folder_that_did_not_exist_is_watched_once_it_appears() {
+    let fx = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("later");
+    fx.manager.set_workflow(workflow("wf", watch_node(&folder)));
+    assert_eq!(fx.one_status().state, TriggerState::Error);
+
+    std::fs::create_dir(&folder).unwrap();
+    fx.wait_for("the folder to be watched", || {
+        fx.one_status().state == TriggerState::Active
+    });
+    std::fs::write(folder.join("a.txt"), b"x").unwrap();
+    fx.wait_for_fires(1);
+}
+
+/// Review finding 7: a folder with files in it is moved into a folder watched with subfolders.
+#[test]
+fn files_in_a_folder_moved_into_a_recursive_watch_each_fire() {
+    let fx = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("inbox");
+    let album = dir.path().join("staging").join("album");
+    std::fs::create_dir_all(album.join("deep")).unwrap();
+    std::fs::create_dir(&inbox).unwrap();
+    for name in ["a.jpg", "b.jpg", "deep/c.jpg", "notes.txt"] {
+        std::fs::write(album.join(name), b"x").unwrap();
+    }
+    let node = watch_node(&inbox)
+        .with("recursive", true)
+        .with("pattern", "*.jpg");
+    fx.manager.set_workflow(workflow("wf", node));
+    assert_eq!(fx.one_status().state, TriggerState::Active);
+
+    std::fs::rename(&album, inbox.join("album")).unwrap();
+    let fires = fx.wait_for_fires(3);
+    std::thread::sleep(Duration::from_millis(600));
+    let fires = if fx.recorder.count() == 3 {
+        fires
+    } else {
+        fx.recorder.fires()
+    };
+    let mut names: Vec<String> = fires.iter().map(file_name).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["a.jpg", "b.jpg", "c.jpg"],
+        "one run per matching file"
+    );
+    for fire in &fires {
+        assert_eq!(fire.payload["event"], "created");
+        assert!(path_of(fire).is_file(), "{:?}", fire.payload);
+    }
+}
+
+fn daily_node() -> NodeInstance {
+    NodeInstance::new("tick", SCHEDULE)
+        .with("every", 24)
+        .with("unit", "hours")
+}
+
+const HOUR: Duration = Duration::from_secs(3_600);
+
+/// Review finding 6: an "every 24 hours" schedule on a computer that is restarted before the
+/// day is over. The time since the last run is remembered across the restart.
+#[test]
+fn a_long_schedule_survives_restarts_of_the_application() {
+    let clock = FakeClock::at(1_780_000_000_000);
+    let memory = Arc::new(FakeMemory::default());
+    let start = |clock: &Arc<FakeClock>, memory: &Arc<FakeMemory>| {
+        let (clock, memory) = (clock.clone(), memory.clone());
+        let fx = fixture_from(|options| {
+            options.clock = clock;
+            options.memory = Some(memory);
+        });
+        fx.manager.replace_all(vec![workflow("wf", daily_node())]);
+        fx
+    };
+    let armed_at = clock.now().wall_ms;
+    let day_ms = 24 * 3_600_000;
+
+    let first = start(&clock, &memory);
+    assert_eq!(first.one_status().next_run_at, Some(armed_at + day_ms));
+    assert_eq!(
+        memory.mark("wf", "tick").map(|mark| mark.at_ms),
+        Some(armed_at)
+    );
+    first.manager.shutdown();
+
+    // Restarted six hours later: eighteen hours are left, not twenty-four.
+    clock.advance(6 * HOUR);
+    let second = start(&clock, &memory);
+    assert_eq!(second.one_status().next_run_at, Some(armed_at + day_ms));
+    assert_eq!(second.recorder.count(), 0);
+    second.manager.shutdown();
+
+    // Switched on again three days later: one run, at once, and the next one a day from now.
+    clock.advance(72 * HOUR);
+    let third = start(&clock, &memory);
+    let now = clock.now().wall_ms;
+    let status = third.one_status();
+    assert_eq!(third.recorder.count(), 1, "one run for three missed days");
+    assert_eq!(status.next_run_at, Some(now + day_ms));
+    assert_eq!(memory.mark("wf", "tick").map(|mark| mark.at_ms), Some(now));
+    let payload = &third.recorder.fires()[0].payload;
+    assert_eq!(payload["scheduled_at"], armed_at + day_ms);
+    assert_eq!(payload["fired_at"], now);
+    third.manager.shutdown();
+
+    // A schedule whose settings changed in the meantime starts counting afresh.
+    clock.advance(30 * HOUR);
+    let (changed_clock, changed_memory) = (clock.clone(), memory.clone());
+    let fourth = fixture_from(|options| {
+        options.clock = changed_clock;
+        options.memory = Some(changed_memory);
+    });
+    let changed = daily_node().with("every", 12);
+    fourth.manager.replace_all(vec![workflow("wf", changed)]);
+    let now = clock.now().wall_ms;
+    assert_eq!(fourth.one_status().next_run_at, Some(now + day_ms / 2));
+    assert_eq!(fourth.recorder.count(), 0);
+
+    // Disabling the workflow forgets the schedule.
+    let mut off = workflow("wf", daily_node().with("every", 12));
+    off.enabled = false;
+    fourth.manager.set_workflow(off);
+    assert!(fourth.status().is_empty());
+    assert_eq!(memory.mark("wf", "tick"), None);
+}
+
+/// Review finding 6: the computer sleeps through several due times. One run on waking.
+#[test]
+fn a_schedule_that_slept_through_its_times_runs_once_on_waking() {
+    let clock = FakeClock::at(1_780_000_000_000);
+    let fx = fixture_from(|options| options.clock = clock.clone());
+    let skipping = NodeInstance::new("skipping", SCHEDULE)
+        .with("every", 6)
+        .with("unit", "hours")
+        .with("catch_up", false);
+    let mut wf = workflow("wf", daily_node().with("every", 6));
+    wf.nodes.push(skipping);
+    fx.manager.set_workflow(wf);
+    assert_eq!(fx.status().len(), 2);
+
+    clock.advance(50 * HOUR);
+    let status = fx.status();
+    let fires = fx.recorder.fires();
+    assert_eq!(fires.len(), 1, "one run for eight missed times");
+    assert_eq!(fires[0].key.node_id, "tick");
+    let now = clock.now().wall_ms;
+    for trigger in &status {
+        assert_eq!(trigger.next_run_at, Some(now + 6 * 3_600_000));
+    }
+    let skipped: Vec<u32> = status.iter().map(|trigger| trigger.skipped).collect();
+    assert_eq!(
+        skipped,
+        [1, 0],
+        "the other schedule is set to skip what it missed"
+    );
+
+    // And nothing more until the next due time.
+    clock.advance(Duration::from_secs(60));
+    fx.status();
+    assert_eq!(fx.recorder.count(), 1);
+}
+
+/// Review finding 8: a key press does not wait behind long runs of other workflows, and one that
+/// cannot start in time is dropped instead of starting minutes later.
+#[test]
+fn hotkeys_have_slots_of_their_own_and_do_not_start_late() {
+    let clock = FakeClock::at(1_780_000_000_000);
+    let fx = fixture_from(|options| {
+        options.clock = clock.clone();
+        options.limits.max_interactive = 2;
+    });
+    // Four long runs of something else take every shared slot, and more are waiting.
+    let busy = NodeInstance::new("busy", APP_LAUNCHED)
+        .with("process", "worker")
+        .with("overlap", "parallel");
+    fx.manager.set_workflow(workflow("long", busy));
+    for (n, shortcut) in ["Ctrl+1", "Ctrl+2", "Ctrl+3"].into_iter().enumerate() {
+        fx.manager
+            .set_workflow(workflow(&format!("key{n}"), hotkey_node(shortcut)));
+    }
+    fx.recorder.hold(true);
+    // The program starts six times: four runs take the shared slots, the others wait.
+    for round in 0..13 {
+        let running = if round % 2 == 0 {
+            Vec::new()
+        } else {
+            vec!["worker".to_owned()]
+        };
+        *fx.processes.lock().unwrap() = running;
+        clock.advance(Duration::from_millis(20));
+        fx.status();
+    }
+    let before = fx.recorder.count();
+    assert_eq!(before, 4, "every shared slot is taken by a long run");
+
+    fx.press("ctrl+1");
+    fx.press("ctrl+2");
+    assert_eq!(fx.recorder.count(), before + 2, "both start at once");
+
+    // Both hotkey slots are taken: the third press waits, but only for ten seconds.
+    fx.press("ctrl+3");
+    assert_eq!(fx.recorder.count(), before + 2);
+    clock.advance(Duration::from_secs(9));
+    let third = |status: Vec<TriggerStatus>| {
+        status
+            .into_iter()
+            .find(|trigger| trigger.workflow_id == "key2")
+            .unwrap()
+    };
+    assert_eq!(third(fx.status()).skipped, 0);
+    clock.advance(Duration::from_secs(2));
+    let status = third(fx.status());
+    assert_eq!(status.skipped, 1);
+    let message = status.message.unwrap();
+    assert!(message.contains("waited too long"), "{message}");
+
+    // Twenty minutes later the slots free up: the old key press does not come back to life.
+    clock.advance(Duration::from_secs(1_200));
+    let held = fx.recorder.held.lock().unwrap().len();
+    for _ in 0..held {
+        fx.recorder.release();
+    }
+    fx.runtime.block_on(async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    });
+    fx.status();
+    let late: Vec<Fire> = fx.recorder.fires().split_off(before + 2);
+    assert!(late.iter().all(|fire| fire.type_id != HOTKEY), "{late:?}");
+    // The key works again.
+    fx.recorder.hold(false);
+    fx.press("ctrl+3");
+    assert_eq!(fx.recorder.fires().last().unwrap().key.workflow_id, "key2");
 }
 
 #[test]

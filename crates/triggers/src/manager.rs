@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use das_core::{Engine, TriggerInfo, Workflow};
+use das_core::{Engine, ExecutionReport, TriggerInfo, Workflow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
@@ -26,16 +26,19 @@ use ts_rs::TS;
 use crate::TriggerKey;
 use crate::apps::{AppWatch, ProcessLister, SystemProcesses};
 use crate::clock::{Clock, SystemClock};
-use crate::files::{self, Debouncer};
-use crate::gate::{Dropped, Gate, Limits, RunId, Verdict};
+use crate::files::{self, Debouncer, RawKind};
+use crate::gate::{Dropped, Gate, Limits, Progress, RunId, Verdict};
 use crate::nodes::{APP_LAUNCHED, FILE_WATCH, HOTKEY, SCHEDULE};
-use crate::schedule::{self, NextCron, Timetable};
+use crate::schedule::{self, Missed, NextCron, Timetable};
 use crate::spec::{self, Parsed, Spec};
 
 pub use crate::gate::Fire;
 
-/// Resolves when the run it belongs to has ended, however it ended.
-pub type RunFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// Resolves when the run it belongs to has ended, however it ended, to the paths of the files
+/// and folders the run produced (written, moved, copied, renamed, extracted, deleted). The
+/// manager uses them to recognise a workflow that triggers itself: a folder watch that fires for
+/// a file its own run produced. Paths the run only read do not belong here.
+pub type RunFuture = Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
 
 /// Starts a run for a trigger that fired.
 pub trait Launcher: Send + Sync + 'static {
@@ -71,11 +74,85 @@ impl Launcher for EngineLauncher {
             .engine
             .start(Workflow::clone(workflow), trigger)
             .map_err(|err| err.to_string())?;
+        let trigger_node = fire.key.node_id.clone();
         Ok(Box::pin(async move {
-            handle.wait().await;
+            produced_paths(&handle.wait().await, &trigger_node)
         }))
     }
 }
+
+/// Node types whose `path` output names something they only looked at.
+const READ_ONLY_NODES: &[&str] = &[
+    "files.info",
+    "files.read_text",
+    "files.list",
+    "app.launch",
+    "app.open_file",
+    "app.open_url",
+];
+/// Most paths taken from one run; more than this many outputs are not needed to spot a loop.
+const MAX_PRODUCED: usize = 2_000;
+
+/// The paths the nodes of a finished run report as their result: a `path` field of a node's
+/// output, and the `path` of each entry of a list in it (`files.organize` lists what it moved).
+fn produced_paths(report: &ExecutionReport, trigger_node: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut add = |value: Option<&Value>| {
+        if let Some(Value::String(path)) = value
+            && !path.is_empty()
+            && paths.len() < MAX_PRODUCED
+        {
+            paths.push(path.clone());
+        }
+    };
+    for node in &report.nodes {
+        if node.node_id == trigger_node
+            || node.node_type.starts_with("trigger.")
+            || READ_ONLY_NODES.contains(&node.node_type.as_str())
+        {
+            continue;
+        }
+        let Value::Object(output) = &node.output else {
+            continue;
+        };
+        add(output.get("path"));
+        for value in output.values() {
+            if let Value::Array(items) = value {
+                for item in items {
+                    add(item.get("path"));
+                }
+            }
+        }
+    }
+    paths
+}
+
+/// What is remembered about a schedule between two lives of the application.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleMark {
+    /// The schedule's settings; a mark made for other settings is not used.
+    pub plan: String,
+    /// When the schedule last ran, or was armed if it has not run yet (ms since the epoch).
+    pub at_ms: i64,
+}
+
+/// Keeps [`ScheduleMark`]s across restarts, so a schedule with a long period still runs on a
+/// computer that is switched off or restarted more often than that. Implemented by the shell.
+///
+/// The calls are made on the manager's task and should return quickly. They are rare: a mark is
+/// only kept for schedules whose next run is at least [`MARK_MIN_GAP`] away.
+pub trait ScheduleMemory: Send + Sync + 'static {
+    fn load(&self, key: &TriggerKey) -> Option<ScheduleMark>;
+    fn save(&self, key: &TriggerKey, mark: &ScheduleMark);
+    fn forget(&self, key: &TriggerKey);
+}
+
+/// Schedules that run more often than this are not worth remembering: after a restart their next
+/// run is this close anyway.
+pub const MARK_MIN_GAP: Duration = Duration::from_secs(60);
+/// How often the watched folders are looked at to see whether they are still there, and how
+/// often a folder that is missing is looked for again.
+pub const DEFAULT_ROOT_CHECK: Duration = Duration::from_secs(30);
 
 /// Registers global keyboard shortcuts with the operating system. Implemented by the shell.
 ///
@@ -116,8 +193,9 @@ pub struct TriggerStatus {
     pub last_fired_at: Option<i64>,
     /// Runs started since the trigger was armed.
     pub fired: u32,
-    /// Events dropped since the trigger was armed: overlap policy, a full waiting line, or a
-    /// scheduled run missed while the computer was asleep.
+    /// Events dropped since the trigger was armed: overlap policy, a full waiting line, a run
+    /// that waited too long for a free slot, or a scheduled run that was missed and is set to
+    /// be skipped.
     pub skipped: u32,
 }
 
@@ -136,6 +214,10 @@ pub struct ManagerOptions {
     pub schedule_grace: Duration,
     /// Called (on the manager's task) after the status of any trigger changed.
     pub on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// See [`DEFAULT_ROOT_CHECK`].
+    pub root_check: Duration,
+    /// Without a memory, schedules start counting afresh every time the application starts.
+    pub memory: Option<Arc<dyn ScheduleMemory>>,
 }
 
 impl Default for ManagerOptions {
@@ -149,6 +231,8 @@ impl Default for ManagerOptions {
             cron: schedule::cron_local(),
             schedule_grace: schedule::DEFAULT_GRACE,
             on_change: None,
+            root_check: DEFAULT_ROOT_CHECK,
+            memory: None,
         }
     }
 }
@@ -160,7 +244,7 @@ enum Cmd {
     Pause(bool),
     Hotkey(String),
     Fs(notify::Result<notify::Event>),
-    Finished(RunId),
+    Finished(RunId, Vec<String>),
     /// Answered once everything sent before it has been dealt with.
     Sync(oneshot::Sender<()>),
     Shutdown,
@@ -197,6 +281,8 @@ impl TriggerManager {
             app_poll: options.app_poll,
             clock: options.clock,
             on_change: options.on_change,
+            root_check: options.root_check,
+            memory: options.memory,
             shared: Arc::clone(&shared),
             workflows: HashMap::new(),
             records: BTreeMap::new(),
@@ -207,6 +293,8 @@ impl TriggerManager {
             watches_changed: false,
             apps: AppWatch::default(),
             next_app_poll: None,
+            next_root_check: None,
+            roots_suspect: false,
             hotkeys: HashMap::new(),
             paused: false,
             dirty: false,
@@ -238,7 +326,7 @@ impl TriggerManager {
     }
 
     /// Pauses or resumes all triggers. While paused nothing is watched and nothing is caught up
-    /// on afterwards.
+    /// on afterwards: a schedule starts counting afresh when it is resumed.
     pub fn set_paused(&self, paused: bool) {
         self.shared.paused.store(paused, Ordering::SeqCst);
         self.send(Cmd::Pause(paused));
@@ -278,8 +366,28 @@ struct Record {
     config: Map<String, Value>,
     parsed: Option<Parsed>,
     armed: bool,
+    /// A folder watch whose folder is missing: looked for again on a slow timer.
+    lost: bool,
     status: TriggerStatus,
 }
+
+/// How a schedule starts counting when it is armed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arming {
+    /// Continue from what is remembered of an earlier life of the application.
+    Remembered,
+    /// Count from now.
+    Fresh,
+}
+
+/// The schedule settings a [`ScheduleMark`] belongs to.
+fn plan_text(config: &Map<String, Value>) -> String {
+    let field = |name: &str| config.get(name).map(Value::to_string).unwrap_or_default();
+    ["mode", "every", "unit", "cron"].map(field).join("|")
+}
+
+const WAITED_TOO_LONG: &str = "A run was dropped because it waited too long for a free slot: \
+                               other runs were still going.";
 
 struct Actor {
     rx: UnboundedReceiver<Cmd>,
@@ -292,6 +400,8 @@ struct Actor {
     app_poll: Duration,
     clock: Arc<dyn Clock>,
     on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+    root_check: Duration,
+    memory: Option<Arc<dyn ScheduleMemory>>,
     shared: Arc<Shared>,
 
     workflows: HashMap<String, Arc<Workflow>>,
@@ -304,6 +414,10 @@ struct Actor {
     apps: AppWatch,
     /// When to look at the process list next (monotonic); `None` without app triggers.
     next_app_poll: Option<Duration>,
+    /// When to look at the watched folders next (monotonic); `None` without folder watches.
+    next_root_check: Option<Duration>,
+    /// Something suggests a watched folder is gone: look now.
+    roots_suspect: bool,
     /// Registered accelerators and the triggers that use each.
     hotkeys: HashMap<String, BTreeSet<TriggerKey>>,
     paused: bool,
@@ -351,6 +465,9 @@ impl Actor {
             self.timetable.wake_in(now),
             self.debouncer.next_due().map(until),
             self.next_app_poll.map(until),
+            self.gate.next_release().map(until),
+            self.next_root_check.map(until),
+            self.roots_suspect.then_some(Duration::ZERO),
         ]
         .into_iter()
         .flatten()
@@ -386,16 +503,26 @@ impl Actor {
             Cmd::Fs(Ok(event)) => {
                 let now = self.clock.now().mono;
                 for raw in files::translate(&event) {
+                    // The watched folder itself was deleted or renamed.
+                    if matches!(raw.kind, RawKind::Remove | RawKind::RenameFrom)
+                        && self.debouncer.is_root(&raw.path)
+                    {
+                        self.roots_suspect = true;
+                    }
                     self.debouncer.raw(&raw, now);
                 }
             }
-            // A watch error (for instance an overflowing event queue) loses events but leaves
-            // the watch in place; there is nothing useful to do about it here.
-            Cmd::Fs(Err(_)) => {}
-            Cmd::Finished(run) => {
+            // A watch error is how some systems say that the watched folder is gone. Others
+            // (an overflowing event queue) lose events but leave the watch in place.
+            Cmd::Fs(Err(_)) => self.roots_suspect = !self.debouncer.is_empty(),
+            Cmd::Finished(run, produced) => {
                 let now = self.clock.now().mono;
-                let next = self.gate.finished(run, now);
-                self.start(next.into());
+                let produced: Vec<String> = produced
+                    .iter()
+                    .map(|path| self.debouncer.as_reported(path))
+                    .collect();
+                let progress = self.gate.finished(run, &produced, now);
+                self.apply(progress);
             }
             Cmd::Sync(ack) => self.acks.push(ack),
             Cmd::Shutdown => return true,
@@ -422,6 +549,7 @@ impl Actor {
             .collect();
         for key in stale {
             self.drop_record(&key);
+            self.forget_mark(&key);
         }
         for node in wanted {
             let key = TriggerKey::new(&id, &node.id);
@@ -442,6 +570,7 @@ impl Actor {
                 config: node.config.clone(),
                 parsed: None,
                 armed: false,
+                lost: false,
                 status: TriggerStatus {
                     workflow_id: id.clone(),
                     node_id: node.id.clone(),
@@ -462,7 +591,7 @@ impl Actor {
                 }
             }
             self.records.insert(key.clone(), record);
-            self.arm(&key);
+            self.arm(&key, Arming::Remembered);
         }
         self.workflows.insert(id, Arc::new(workflow));
         self.dirty = true;
@@ -477,6 +606,7 @@ impl Actor {
             .collect();
         for key in keys {
             self.drop_record(&key);
+            self.forget_mark(&key);
         }
         if self.workflows.remove(id).is_some() {
             self.dirty = true;
@@ -491,6 +621,33 @@ impl Actor {
         }
     }
 
+    fn forget_mark(&self, key: &TriggerKey) {
+        if let Some(memory) = &self.memory {
+            memory.forget(key);
+        }
+    }
+
+    /// Remembers that the schedule `key` ran (or was armed) at `at_ms`, if its next run is far
+    /// enough away for that to matter after a restart.
+    fn mark(&self, key: &TriggerKey, at_ms: i64) {
+        let (Some(memory), Some(record)) = (&self.memory, self.records.get(key)) else {
+            return;
+        };
+        let far = self
+            .timetable
+            .next_for(key)
+            .is_some_and(|next| next.saturating_sub(at_ms) >= schedule::millis(MARK_MIN_GAP));
+        if far {
+            let mark = ScheduleMark {
+                plan: plan_text(&record.config),
+                at_ms,
+            };
+            memory.save(key, &mark);
+        } else {
+            memory.forget(key);
+        }
+    }
+
     fn fail(record: &mut Record, message: String) {
         record.armed = false;
         record.status.state = TriggerState::Error;
@@ -499,7 +656,7 @@ impl Actor {
     }
 
     /// Starts watching for the trigger's event.
-    fn arm(&mut self, key: &TriggerKey) {
+    fn arm(&mut self, key: &TriggerKey, arming: Arming) {
         let Some(record) = self.records.get_mut(key) else {
             return;
         };
@@ -513,25 +670,58 @@ impl Actor {
         }
         let now = self.clock.now();
         match parsed.spec {
-            Spec::Schedule(plan) => {
-                self.timetable.insert(key.clone(), plan, now);
+            Spec::Schedule { plan, catch_up } => {
+                let missed = if catch_up {
+                    Missed::RunOnce
+                } else {
+                    Missed::Skip
+                };
+                let plan_text = plan_text(&record.config);
+                let since = self
+                    .memory
+                    .as_ref()
+                    .filter(|_| catch_up && arming == Arming::Remembered)
+                    .and_then(|memory| memory.load(key))
+                    .filter(|mark| mark.plan == plan_text && mark.at_ms <= now.wall_ms)
+                    .map(|mark| mark.at_ms);
+                self.timetable.insert(key.clone(), plan, missed, since, now);
                 record.status.next_run_at = self.timetable.next_for(key);
                 if record.status.next_run_at.is_none() {
                     self.timetable.remove(key);
                     Self::fail(record, "This schedule never comes up.".to_owned());
                     return;
                 }
+                if since.is_none() {
+                    // Nothing usable is remembered: the schedule counts from now.
+                    if catch_up {
+                        self.mark(key, now.wall_ms);
+                    } else {
+                        self.forget_mark(key);
+                    }
+                }
             }
-            Spec::File(spec) => match files::resolve_root(&spec.folder) {
-                Ok(root) => {
-                    self.debouncer.insert(key.clone(), spec, root);
-                    self.watches_changed = true;
+            Spec::File(spec) => {
+                self.next_root_check
+                    .get_or_insert(now.mono + self.root_check);
+                match files::resolve_root(&spec.folder) {
+                    Ok(root) => {
+                        self.debouncer.insert(key.clone(), spec, root);
+                        self.watches_changed = true;
+                    }
+                    // Looked for again: the message says what happened to the folder.
+                    Err(_) if record.lost => return,
+                    Err(message) => {
+                        Self::fail(
+                            record,
+                            format!(
+                                "{message}. The trigger starts by itself when the folder is there."
+                            ),
+                        );
+                        record.lost = true;
+                        return;
+                    }
                 }
-                Err(message) => {
-                    Self::fail(record, message);
-                    return;
-                }
-            },
+            }
             Spec::Hotkey(accelerator) => {
                 if !self.hotkeys.contains_key(&accelerator) {
                     let registered = match &self.hotkey_backend {
@@ -555,6 +745,8 @@ impl Actor {
             }
         }
         self.gate.configure(key.clone(), parsed.guard);
+        let record = self.records.get_mut(key).expect("looked up above");
+        record.lost = false;
         record.armed = true;
         record.status.state = TriggerState::Active;
         record.status.message = None;
@@ -572,7 +764,7 @@ impl Actor {
         record.status.next_run_at = None;
         self.dirty = true;
         match record.parsed.as_ref().map(|parsed| &parsed.spec) {
-            Some(Spec::Schedule(_)) => self.timetable.remove(key),
+            Some(Spec::Schedule { .. }) => self.timetable.remove(key),
             Some(Spec::File(_)) => {
                 self.debouncer.remove(key);
                 self.watches_changed = true;
@@ -616,7 +808,7 @@ impl Actor {
                     }
                 }
             } else if self.records[&key].status.state == TriggerState::Paused {
-                self.arm(&key);
+                self.arm(&key, Arming::Fresh);
             }
         }
     }
@@ -634,14 +826,94 @@ impl Actor {
         });
         for (root, message) in failed {
             for key in self.debouncer.keys_on(&root) {
-                self.debouncer.remove(&key);
-                self.gate.remove(&key);
-                if let Some(record) = self.records.get_mut(&key) {
-                    Self::fail(record, message.clone());
+                self.lose(&key, message.clone());
+            }
+        }
+    }
+
+    /// Stops a folder watch whose folder cannot be watched (any more). It stays on the list of
+    /// folders to look for again.
+    fn lose(&mut self, key: &TriggerKey, message: String) {
+        self.debouncer.remove(key);
+        self.watches_changed = true;
+        self.gate.remove(key);
+        if let Some(record) = self.records.get_mut(key) {
+            Self::fail(record, message);
+            record.lost = true;
+        }
+        self.dirty = true;
+    }
+
+    /// Looks whether every watched folder is still the folder that was armed, and whether a
+    /// missing one is back.
+    async fn check_roots(&mut self) {
+        self.roots_suspect = false;
+        let watched = self.watcher.roots();
+        if !watched.is_empty() {
+            let looked = tokio::task::spawn_blocking(move || {
+                watched
+                    .into_iter()
+                    .map(|(root, before)| {
+                        let now = files::root_id(&root);
+                        (root, before, now)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            for (root, before, now) in looked {
+                if now.is_some() && now == before {
+                    continue;
                 }
+                // Gone, or another folder under the same name: the old watch sees nothing.
+                self.watcher.forget(&root);
+                self.watches_changed = true;
+                if now.is_none() {
+                    let message = format!(
+                        "The folder {} is no longer there. The trigger starts again by itself \
+                         when the folder is back.",
+                        root.display()
+                    );
+                    for key in self.debouncer.keys_on(&root) {
+                        self.lose(&key, message.clone());
+                    }
+                }
+            }
+        }
+
+        if !self.paused {
+            let lost: Vec<TriggerKey> = self
+                .records
+                .iter()
+                .filter(|(_, record)| record.lost)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in lost {
+                self.arm(&key, Arming::Fresh);
+            }
+        }
+        self.sync_watches();
+        let again = !self.debouncer.is_empty() || self.records.values().any(|r| r.lost);
+        self.next_root_check = again.then(|| self.clock.now().mono + self.root_check);
+    }
+
+    /// Acts on what the gate reports after a run ended or time passed.
+    fn apply(&mut self, progress: Progress) {
+        for key in progress.expired {
+            if let Some(record) = self.records.get_mut(&key) {
+                record.status.skipped = record.status.skipped.saturating_add(1);
+                record.status.message = Some(WAITED_TOO_LONG.to_owned());
+                self.dirty = true;
+            }
+        }
+        for (key, message) in progress.tripped {
+            self.disarm(&key);
+            if let Some(record) = self.records.get_mut(&key) {
+                Self::fail(record, message);
             }
             self.dirty = true;
         }
+        self.start(progress.started.into());
     }
 
     fn hotkey_pressed(&mut self, accelerator: &str) {
@@ -669,6 +941,7 @@ impl Actor {
                 }
             }
             for due in poll.due {
+                self.mark(&due.key, now.wall_ms);
                 let payload = json!({
                     "scheduled_at": due.scheduled_ms,
                     "fired_at": now.wall_ms,
@@ -686,6 +959,34 @@ impl Actor {
                     }
                 }
             }
+        }
+
+        if self.roots_suspect || self.next_root_check.is_some_and(|at| at <= now.mono) {
+            self.check_roots().await;
+        }
+
+        // Things that appeared under a watch with subfolders: a folder brings its files along.
+        let arrivals = self.debouncer.take_arrivals(now.mono);
+        if !arrivals.is_empty() {
+            let found = tokio::task::spawn_blocking(move || {
+                let mut found = Vec::new();
+                for path in arrivals {
+                    let room = files::WALK_LIMIT.saturating_sub(found.len());
+                    found.extend(files::walk_files(&path).into_iter().take(room));
+                }
+                found
+            })
+            .await
+            .unwrap_or_default();
+            let now = self.clock.now().mono;
+            for path in found {
+                self.debouncer.found(&path, now);
+            }
+        }
+
+        if self.gate.next_release().is_some_and(|at| at <= now.mono) {
+            let progress = self.gate.release(now.mono);
+            self.apply(progress);
         }
 
         for candidate in self.debouncer.pop_due(now.mono) {
@@ -777,9 +1078,9 @@ impl Actor {
                     }
                     let tx = self.tx.clone();
                     self.handle.spawn(async move {
-                        run_ended.await;
+                        let produced = run_ended.await;
                         if let Some(tx) = tx.upgrade() {
-                            let _ = tx.send(Cmd::Finished(run));
+                            let _ = tx.send(Cmd::Finished(run, produced));
                         }
                     });
                 }
@@ -787,7 +1088,14 @@ impl Actor {
                     if let Some(record) = record {
                         record.status.message = Some(format!("Could not start a run: {message}"));
                     }
-                    todo.extend(self.gate.finished(run, self.clock.now().mono));
+                    let progress = self.gate.finished(run, &[], self.clock.now().mono);
+                    todo.extend(progress.started);
+                    for key in progress.expired {
+                        if let Some(record) = self.records.get_mut(&key) {
+                            record.status.skipped = record.status.skipped.saturating_add(1);
+                            record.status.message = Some(WAITED_TOO_LONG.to_owned());
+                        }
+                    }
                 }
             }
         }
@@ -814,5 +1122,78 @@ impl Actor {
         for ack in self.acks.drain(..) {
             let _ = ack.send(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use das_core::{ExecutionStatus, NodeRun, NodeStatus};
+
+    fn node(id: &str, node_type: &str, output: Value) -> NodeRun {
+        NodeRun {
+            node_id: id.to_owned(),
+            node_type: node_type.to_owned(),
+            node_name: id.to_owned(),
+            status: NodeStatus::Success,
+            started_at: Some(1),
+            ended_at: Some(2),
+            duration_ms: 1,
+            run_count: 1,
+            output,
+            error: None,
+        }
+    }
+
+    /// What counts as evidence that a run made a file (review finding 1): results of steps that
+    /// write, not the file that started the run and not files that were only read.
+    #[test]
+    fn produced_paths_are_what_the_steps_of_a_run_wrote() {
+        let report = ExecutionReport {
+            execution_id: "e".into(),
+            workflow_id: "w".into(),
+            status: ExecutionStatus::Success,
+            started_at: 1,
+            ended_at: 2,
+            duration_ms: 1,
+            error: None,
+            nodes: vec![
+                node(
+                    "watch",
+                    "trigger.file_watch",
+                    json!({ "path": "/in/a.csv" }),
+                ),
+                node("read", "files.read_text", json!({ "path": "/in/a.csv" })),
+                node("info", "files.info", json!({ "path": "/in/a.csv" })),
+                node("copy", "files.copy", json!({ "path": "/in/a-copy.csv" })),
+                node(
+                    "sort",
+                    "files.organize",
+                    json!({ "moved": [{ "from": "/in/x", "path": "/in/img/x" }], "moved_count": 1 }),
+                ),
+                node("skipped", "files.move", Value::Null),
+                node("log", "util.log", json!({ "message": "done" })),
+            ],
+            variables: Map::new(),
+        };
+        assert_eq!(
+            produced_paths(&report, "watch"),
+            ["/in/a-copy.csv", "/in/img/x"]
+        );
+    }
+
+    #[test]
+    fn a_schedule_mark_belongs_to_the_settings_it_was_made_for() {
+        let config = |every: u64| {
+            let Value::Object(map) = json!({ "every": every, "unit": "hours", "overlap": "skip" })
+            else {
+                unreachable!()
+            };
+            map
+        };
+        assert_ne!(plan_text(&config(12)), plan_text(&config(24)));
+        let mut same = config(24);
+        same.insert("overlap".into(), json!("queue"));
+        assert_eq!(plan_text(&same), plan_text(&config(24)));
     }
 }
