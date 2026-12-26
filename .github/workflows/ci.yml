@@ -44,6 +44,7 @@ jobs:
               - '.nvmrc'
               - '.prettierrc*'
               - '.prettierignore'
+              - 'scripts/bundle-size.mjs'
               - '.github/workflows/**'
               - '.github/scripts/**'
             rust:
@@ -53,6 +54,8 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
+              # Templates are compiled into the shell and validated by its tests.
+              - 'templates/**'
               - 'clippy.toml'
               - '.cargo/**'
               - '.github/workflows/**'
@@ -104,6 +107,8 @@ jobs:
       - run: pnpm test
       - name: Build
         run: pnpm exec vite build
+      - name: Bundle size budget (initial JS, gzip)
+        run: node scripts/bundle-size.mjs --summary
       - name: Restore Playwright browser
         uses: actions/cache/restore@v6
         with:
@@ -160,18 +165,44 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    # The single required status check. Skipped jobs count as passing.
+    # The single required status check. It is an allowlist: a job passes the gate only with the
+    # result `success`, or `skipped` when the path filter decided it has nothing to check. Every
+    # other result blocks the merge, including ones GitHub does not document: a job that never
+    # got a runner arrives here as `abandoned`, not `cancelled`.
     if: always()
     needs: [changes, frontend, rust-lint, rust-test]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Check results
         env:
           RESULTS: ${{ toJSON(needs) }}
-          FAILED: ${{ needs.changes.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: |
           echo "$RESULTS"
-          if [ "$FAILED" = "true" ]; then
-            echo "::error::One or more required jobs failed or were cancelled."
-            exit 1
+          fail=0
+          result() { jq -r --arg job "$1" '.[$job].result // "missing"' <<<"$RESULTS"; }
+          # check <job> <must it have run: true|false>
+          check() {
+            local got
+            got=$(result "$1")
+            if [ "$2" = "true" ]; then
+              [ "$got" = "success" ] && { echo "ok    $1: success"; return; }
+              echo "::error::$1 had to run and ended '$got' (only 'success' passes)."
+            else
+              [ "$got" = "skipped" ] && { echo "ok    $1: skipped by the path filter"; return; }
+              echo "::error::$1 was not selected by the path filter but ended '$got' (expected 'skipped')."
+            fi
+            fail=1
+          }
+          check changes true
+          if [ "$(result changes)" = "success" ]; then
+            frontend=$(jq -r '.changes.outputs.frontend' <<<"$RESULTS")
+            rust=$(jq -r '.changes.outputs.rust' <<<"$RESULTS")
+            # Anything but an explicit "false" from the filter means the job had to run.
+            [ "$frontend" = "false" ] || frontend=true
+            [ "$rust" = "false" ] || rust=true
+            check frontend "$frontend"
+            check rust-lint "$rust"
+            check rust-test "$rust"
           fi
+          exit "$fail"
