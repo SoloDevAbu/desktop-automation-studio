@@ -21,10 +21,10 @@ function Invoke-CdpEval([string]$WebSocketUrl, [string]$Expression, [int]$Timeou
     $socket = New-Object System.Net.WebSockets.ClientWebSocket
     $cancel = New-Object System.Threading.CancellationTokenSource $TimeoutMs
     try {
-        $socket.ConnectAsync([Uri]$WebSocketUrl, $cancel.Token).GetAwaiter().GetResult()
+        $null = $socket.ConnectAsync([Uri]$WebSocketUrl, $cancel.Token).GetAwaiter().GetResult()
         $request = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $Expression; awaitPromise = $true; returnByValue = $true } } | ConvertTo-Json -Depth 5 -Compress
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($request)
-        $socket.SendAsync((New-Object System.ArraySegment[byte] -ArgumentList @(, $bytes)), 'Text', $true, $cancel.Token).GetAwaiter().GetResult()
+        $null = $socket.SendAsync((New-Object System.ArraySegment[byte] -ArgumentList @(, $bytes)), 'Text', $true, $cancel.Token).GetAwaiter().GetResult()
         $buffer = New-Object byte[] 65536
         while ($true) {
             $text = New-Object System.Text.StringBuilder
@@ -35,6 +35,7 @@ function Invoke-CdpEval([string]$WebSocketUrl, [string]$Expression, [int]$Timeou
             } while (-not $received.EndOfMessage)
             $message = $text.ToString() | ConvertFrom-Json
             if ($message.id -eq 1) {
+                if ($message.error) { throw "DevTools refused the script: $($message.error.message)" }
                 if ($message.result.exceptionDetails) { throw "Page script failed: $($message.result.exceptionDetails.text)" }
                 return $message.result.result.value
             }

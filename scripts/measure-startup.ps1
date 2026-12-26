@@ -71,8 +71,13 @@ try {
             $startedMs = ([DateTimeOffset]$started).ToUnixTimeMilliseconds()
             $page = Get-CdpPage $Port
             if (-not $page) { throw "The WebView2 DevTools port $Port did not answer." }
-            $paint = Invoke-CdpEval $page.webSocketDebuggerUrl $timings 15000 | ConvertFrom-Json
-            if (-not $paint.rendered) { throw 'The page did not render the application.' }
+            # The page may still be navigating when the port first answers: retry until it rendered.
+            $paint = $null
+            for ($attempt = 0; $attempt -lt 40 -and -not ($paint -and $paint.rendered -and $null -ne $paint.lcp); $attempt++) {
+                try { $paint = Invoke-CdpEval $page.webSocketDebuggerUrl $timings 15000 | ConvertFrom-Json } catch { $paint = $null }
+                if (-not ($paint -and $paint.rendered)) { Start-Sleep -Milliseconds 250 }
+            }
+            if (-not ($paint -and $paint.rendered)) { throw 'The page did not render the application.' }
             $results += [pscustomobject]@{
                 Run       = $run
                 WindowMs  = [math]::Round(($windowAt - $started).TotalMilliseconds)
