@@ -1,6 +1,7 @@
 name: Release
 
-# Builds the unsigned installers and enforces the size budgets (docs/PERFORMANCE.md).
+# Builds the unsigned Windows and macOS installers and enforces the size budgets
+# (docs/PERFORMANCE.md). Linux installers are not built for now; CI still tests on Linux.
 #
 #   push of a v* tag    build -> draft GitHub Release with the installers attached
 #   manual dispatch     build only: installers are kept as workflow artifacts, nothing is
@@ -45,10 +46,12 @@ jobs:
             os: macos-latest
             args: --bundles dmg --target universal-apple-darwin
             rust-targets: aarch64-apple-darwin x86_64-apple-darwin
-          # Built on the oldest supported Ubuntu so the AppImage runs on older glibc.
-          - name: linux-appimage-deb
-            os: ubuntu-22.04
-            args: --bundles appimage,deb
+          # Linux installers are not released for now. To bring them back, add this entry again
+          # (the oldest supported Ubuntu, so the AppImage runs on older glibc); the Linux package
+          # step below and scripts/release-sizes.sh still handle it:
+          #   - name: linux-appimage-deb
+          #     os: ubuntu-22.04
+          #     args: --bundles appimage,deb
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux system packages
@@ -67,7 +70,7 @@ jobs:
             rustup target add ${{ matrix.rust-targets }}
           fi
       # No Rust cache on purpose: with fat LTO little of a release build is reusable, releases are
-      # rare, and three more large caches would push the caches pull requests depend on out of
+      # rare, and more large caches would push the caches pull requests depend on out of
       # the repository's quota.
       - name: Build installers
         run: pnpm tauri build ${{ matrix.args }}
