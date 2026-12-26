@@ -1,0 +1,32 @@
+{
+  "name": "Run a script with a hotkey",
+  "description": "Runs a shell command whenever you press Ctrl+Alt+R, from any application, and writes what it printed to the run log. The example prints the computer's name; put your own command in the script step and pick a shortcut no other program uses. Trigger: hotkey.",
+  "category": "Scripts",
+  "nodes": [
+    {
+      "id": "hotkey",
+      "type": "trigger.hotkey",
+      "name": "Ctrl+Alt+R",
+      "config": { "shortcut": "Ctrl+Alt+R" },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "script",
+      "type": "script.shell",
+      "name": "Run the command",
+      "config": { "script": "hostname" },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": { "message": "Exit code {{ input.exit_code }}: {{ trim(input.stdout) }}" },
+      "position": { "x": 520, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "hotkey:out->script:in", "source": "hotkey", "target": "script" },
+    { "id": "script:out->report:in", "source": "script", "target": "report" }
+  ]
+}

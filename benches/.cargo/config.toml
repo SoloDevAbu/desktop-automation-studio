@@ -1,0 +1,3 @@
+# Share the workspace's target directory so the benches reuse its disk space.
+[build]
+target-dir = "../target"

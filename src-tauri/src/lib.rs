@@ -24,6 +24,30 @@ mod tests;
 /// Name of the event carrying [`ExecutionEvent`] payloads to every window.
 pub const EXECUTION_EVENT: &str = "execution-event";
 
+/// Environment variable that makes the application keep its database in another folder than
+/// the platform application data folder. For measurements and experiments that must not touch
+/// the workflows and history of the person at the computer; see `docs/PERFORMANCE.md`.
+pub const DATA_DIR_ENV: &str = "DAS_DATA_DIR";
+
+/// Reads the data folder override from the value of [`DATA_DIR_ENV`].
+///
+/// Unset or empty means no override. The path must be absolute: a relative one would depend on
+/// the folder the application happened to be started from.
+pub fn data_dir_override(value: Option<std::ffi::OsString>) -> Result<Option<PathBuf>, String> {
+    let Some(value) = value.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
+        Ok(Some(path))
+    } else {
+        Err(format!(
+            "{DATA_DIR_ENV} must be an absolute path, not `{}`",
+            path.display()
+        ))
+    }
+}
+
 /// Creates the application state without any desktop integration and registers it with Tauri.
 ///
 /// `data_dir` overrides the platform application data directory (used by tests).
@@ -109,8 +133,12 @@ pub fn run() {
 
     let handle = runtime.handle().clone();
     let in_background = background::starts_in_background(std::env::args());
+    // A value that cannot be used stops the start. Falling back to the real folder would do
+    // exactly what whoever set the variable wanted to avoid.
+    let data_dir =
+        data_dir_override(std::env::var_os(DATA_DIR_ENV)).unwrap_or_else(|err| panic!("{err}"));
     configure(desktop::plugins(tauri::Builder::default()), handle.clone())
-        .setup(move |app| desktop::setup(app, &handle, in_background))
+        .setup(move |app| desktop::setup(app, &handle, in_background, data_dir.clone()))
         .build(tauri::generate_context!())
         .expect("failed to start Desktop Automation Studio")
         .run(desktop::on_run_event);

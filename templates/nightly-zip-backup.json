@@ -1,0 +1,50 @@
+{
+  "name": "Nightly zip backup",
+  "description": "Every night at 02:00 packs a folder into a zip archive with the date in its name, e.g. Documents_2026-03-14.zip. A night the computer was off or asleep is made up for: the backup runs once when the computer is next on. Set the folder and the archive file, then enable the workflow. Trigger: schedule (cron).",
+  "category": "Backup",
+  "nodes": [
+    {
+      "id": "nightly",
+      "type": "trigger.schedule",
+      "name": "Every night at 02:00",
+      "config": { "mode": "cron", "cron": "0 2 * * *", "catch_up": true },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "zip",
+      "type": "archive.compress",
+      "name": "Zip the folder",
+      "config": {
+        "sources": ["/path/to/Documents"],
+        "destination": "/path/to/Backups/Documents.zip",
+        "on_conflict": "overwrite"
+      },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "stamp",
+      "type": "files.rename",
+      "name": "Add the date",
+      "config": {
+        "source": "{{ input.path }}",
+        "name": "{name}_{date}",
+        "on_conflict": "overwrite"
+      },
+      "position": { "x": 520, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": {
+        "message": "Backup written to {{ input.path }} ({{ nodes.zip.output.files }} files, {{ round(nodes.zip.output.size / 1048576) }} MB)"
+      },
+      "position": { "x": 780, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "nightly:out->zip:in", "source": "nightly", "target": "zip" },
+    { "id": "zip:out->stamp:in", "source": "zip", "target": "stamp" },
+    { "id": "stamp:out->report:in", "source": "stamp", "target": "report" }
+  ]
+}

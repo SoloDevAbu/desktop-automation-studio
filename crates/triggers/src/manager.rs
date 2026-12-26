@@ -923,7 +923,11 @@ impl Actor {
         let pressed_at = self.clock.now().wall_ms;
         let keys: Vec<TriggerKey> = users.iter().cloned().collect();
         for key in keys {
-            let payload = json!({ "shortcut": accelerator, "pressed_at": pressed_at });
+            let payload = json!({
+                "shortcut": accelerator,
+                "pressed_at": pressed_at,
+                "pressed_time": schedule::local_iso(pressed_at),
+            });
             self.fire(key, HOTKEY, payload, None);
         }
     }
@@ -1019,6 +1023,7 @@ impl Actor {
                     "event": change.event.as_str(),
                     "count": change.count,
                     "detected_at": now.wall_ms,
+                    "detected_time": schedule::local_iso(now.wall_ms),
                 });
                 self.fire(change.key, APP_LAUNCHED, payload, None);
             }

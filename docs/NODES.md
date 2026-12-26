@@ -176,6 +176,18 @@ not need to do anything for this.
 
 Never panic for an expected failure, and never return `Ok` with an error tucked into the output.
 
+The one exception is a failure the workflow is there to look at, and then only behind a setting
+that defaults to failing. `http.request` has two:
+
+| Setting | Default | Turned off |
+|---|---|---|
+| `fail_on_error` | `true` | An answer with a status outside 2xx is output with `ok: false` instead of failing the step. |
+| `fail_on_unreachable` | `true` | No answer at all (unknown host, refused connection, timeout, TLS failure) is output with `ok: false`, `status: 0`, an empty body and the reason in `error`, instead of failing the step. |
+
+The two are independent: an uptime check turns both off and branches on `ok`. `error` is an
+empty string whenever the server answered. A cancelled run and a setting that cannot be used
+(bad URL, bad header name) still fail the step.
+
 ## Cancellation and blocking work
 
 The executor runs on a runtime with **two** worker threads, shared with the UI commands.

@@ -131,7 +131,12 @@ fn file_watch() -> NodeMeta {
             "string",
             "Previous path of a renamed file, when known; otherwise null.",
         )
-        .output_field("folder", "string", "The watched folder.");
+        .output_field("folder", "string", "The watched folder.")
+        .output_field(
+            "size",
+            "number",
+            "Size of the file in bytes; null for a removed file.",
+        );
     // Every file is its own event: running in parallel (up to the global limit) loses none.
     guarded(meta, "parallel", Safety::Slows(600))
 }
@@ -226,6 +231,11 @@ fn hotkey() -> NodeMeta {
             "pressed_at",
             "number",
             "When it was pressed (ms since 1970).",
+        )
+        .output_field(
+            "pressed_time",
+            "string",
+            "When it was pressed, as local ISO 8601 text.",
         );
     guarded(meta, "skip", Safety::SwitchesOff(60))
 }
@@ -265,6 +275,11 @@ fn app_launched() -> NodeMeta {
             "detected_at",
             "number",
             "When the change was noticed (ms since 1970).",
+        )
+        .output_field(
+            "detected_time",
+            "string",
+            "When the change was noticed, as local ISO 8601 text.",
         );
     guarded(meta, "skip", Safety::SwitchesOff(60))
 }

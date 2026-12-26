@@ -28,6 +28,13 @@ pub const TEMPLATES: &[(&str, &str)] = templates![
     "loop-over-a-list",
     "filter-and-count",
     "delayed-reminder",
+    // Built around a trigger: these run by themselves once the workflow is enabled.
+    "sort-new-downloads",
+    "resize-dropped-images",
+    "nightly-zip-backup",
+    "uptime-check-every-5-minutes",
+    "hotkey-run-a-script",
+    "note-when-an-app-starts",
 ];
 
 /// A ready-made workflow the user can start from.

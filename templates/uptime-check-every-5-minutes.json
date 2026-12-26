@@ -1,0 +1,60 @@
+{
+  "name": "Uptime check every 5 minutes",
+  "description": "Requests a web page every five minutes and writes a warning to the run log when it is down: no answer at all (unknown host, refused connection, timeout) or an answer with an error status. The history page then shows when the site was down. Set the URL, then enable the workflow. Replace the warning with a webhook call to be notified. Trigger: schedule (interval).",
+  "category": "Network",
+  "nodes": [
+    {
+      "id": "every",
+      "type": "trigger.schedule",
+      "name": "Every 5 minutes",
+      "config": { "mode": "interval", "every": 5, "unit": "minutes" },
+      "position": { "x": 0, "y": 80 }
+    },
+    {
+      "id": "request",
+      "type": "http.request",
+      "name": "Request the page",
+      "config": {
+        "method": "GET",
+        "url": "https://example.com",
+        "timeout": 15,
+        "fail_on_error": false,
+        "fail_on_unreachable": false
+      },
+      "position": { "x": 260, "y": 80 }
+    },
+    {
+      "id": "is_up",
+      "type": "logic.if",
+      "name": "Answered OK?",
+      "config": { "condition": "input.ok" },
+      "position": { "x": 520, "y": 80 }
+    },
+    {
+      "id": "up",
+      "type": "util.log",
+      "name": "Report up",
+      "config": {
+        "message": "{{ input.url }} is up ({{ input.duration_ms }} ms)",
+        "level": "debug"
+      },
+      "position": { "x": 780, "y": 0 }
+    },
+    {
+      "id": "down",
+      "type": "util.log",
+      "name": "Report down",
+      "config": {
+        "message": "{{ input.url }} is down: status {{ input.status }} {{ input.error }}",
+        "level": "warn"
+      },
+      "position": { "x": 780, "y": 160 }
+    }
+  ],
+  "edges": [
+    { "id": "every:out->request:in", "source": "every", "target": "request" },
+    { "id": "request:out->is_up:in", "source": "request", "target": "is_up" },
+    { "id": "is_up:true->up:in", "source": "is_up", "source_port": "true", "target": "up" },
+    { "id": "is_up:false->down:in", "source": "is_up", "source_port": "false", "target": "down" }
+  ]
+}

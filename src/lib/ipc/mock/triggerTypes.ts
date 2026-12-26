@@ -129,6 +129,7 @@ export const MOCK_TRIGGER_TYPES: NodeMeta[] = [
       out('event', 'string', 'created, renamed, modified or removed.'),
       out('old_path', 'string', 'Previous path of a renamed file, when known; otherwise null.'),
       out('folder', 'string', 'The watched folder.'),
+      out('size', 'number', 'Size of the file in bytes; null for a removed file.'),
     ],
   }),
   trigger({
@@ -185,6 +186,7 @@ export const MOCK_TRIGGER_TYPES: NodeMeta[] = [
     output_fields: [
       out('shortcut', 'string', 'The shortcut that was pressed.'),
       out('pressed_at', 'number', 'When it was pressed (ms since 1970).'),
+      out('pressed_time', 'string', 'When it was pressed, as local ISO 8601 text.'),
     ],
   }),
   trigger({
@@ -211,6 +213,7 @@ export const MOCK_TRIGGER_TYPES: NodeMeta[] = [
       out('event', 'string', 'started or exited.'),
       out('count', 'number', 'Processes with this name that are running now.'),
       out('detected_at', 'number', 'When the change was noticed (ms since 1970).'),
+      out('detected_time', 'string', 'When the change was noticed, as local ISO 8601 text.'),
     ],
   }),
 ];

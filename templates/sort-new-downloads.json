@@ -1,0 +1,51 @@
+{
+  "name": "Sort new downloads as they arrive",
+  "description": "Watches a folder and moves every new file into a subfolder named after its type (PDF, JPG, ZIP, ...). Unfinished browser downloads (.crdownload, .part and the like) and empty files, such as the placeholder a browser creates while it downloads, are left alone; the file is moved once it is complete. Set the folder in the first step, then enable the workflow. Trigger: folder watch.",
+  "category": "Files",
+  "nodes": [
+    {
+      "id": "watch",
+      "type": "trigger.file_watch",
+      "name": "New file in the folder",
+      "config": { "path": "/path/to/Downloads", "on_modified": true },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "finished",
+      "type": "logic.if",
+      "name": "A finished file?",
+      "config": {
+        "condition": "input.size > 0 && input.extension != \"\" && !contains(split(\"crdownload,part,partial,download,tmp\", \",\"), input.extension)"
+      },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "move",
+      "type": "files.move",
+      "name": "Move into its type folder",
+      "config": {
+        "source": "{{ input.path }}",
+        "destination": "{{ join_path(input.folder, upper(input.extension)) }}/",
+        "on_conflict": "rename"
+      },
+      "position": { "x": 520, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": { "message": "Moved {{ trigger.name }} to {{ input.parent }}" },
+      "position": { "x": 780, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "watch:out->finished:in", "source": "watch", "target": "finished" },
+    {
+      "id": "finished:true->move:in",
+      "source": "finished",
+      "source_port": "true",
+      "target": "move"
+    },
+    { "id": "move:out->report:in", "source": "move", "target": "report" }
+  ]
+}

@@ -44,6 +44,9 @@ jobs:
               - '.nvmrc'
               - '.prettierrc*'
               - '.prettierignore'
+              - 'scripts/**'
+              # The browser preview and its tests load the template files too.
+              - 'templates/**'
               - '.github/workflows/**'
               - '.github/scripts/**'
             rust:
@@ -53,6 +56,8 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
+              # Templates are compiled into the shell and validated by its tests.
+              - 'templates/**'
               - 'clippy.toml'
               - '.cargo/**'
               - '.github/workflows/**'
@@ -98,12 +103,20 @@ jobs:
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: pnpm-store-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
+      - name: Gate and workflow rules
+        run: bash .github/scripts/ci-gate-test.sh
+      - name: Measurement script tests
+        run: |
+          bash scripts/tests/measure-idle-test.sh
+          pwsh -NoProfile -File scripts/tests/common.tests.ps1
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm test
       - name: Build
         run: pnpm exec vite build
+      - name: Bundle size budget (initial JS, gzip)
+        run: node scripts/bundle-size.mjs --summary
       - name: Restore Playwright browser
         uses: actions/cache/restore@v6
         with:
@@ -160,18 +173,44 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    # The single required status check. Skipped jobs count as passing.
+    # The single required status check. It is an allowlist: a job passes the gate only with the
+    # result `success`, or `skipped` when the path filter decided it has nothing to check. Every
+    # other result blocks the merge, including ones GitHub does not document: a job that never
+    # got a runner arrives here as `abandoned`, not `cancelled`.
+    # The script is plain bash on purpose; `bash .github/scripts/ci-gate-test.sh` runs it against
+    # every combination that matters.
     if: always()
     needs: [changes, frontend, rust-lint, rust-test]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Check results
         env:
           RESULTS: ${{ toJSON(needs) }}
-          FAILED: ${{ needs.changes.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          CHANGES: ${{ needs.changes.result }}
+          WANT_FRONTEND: ${{ needs.changes.outputs.frontend }}
+          WANT_RUST: ${{ needs.changes.outputs.rust }}
+          FRONTEND: ${{ needs.frontend.result }}
+          RUST_LINT: ${{ needs.rust-lint.result }}
+          RUST_TEST: ${{ needs.rust-test.result }}
         run: |
           echo "$RESULTS"
-          if [ "$FAILED" = "true" ]; then
-            echo "::error::One or more required jobs failed or were cancelled."
-            exit 1
+          fail=0
+          # check <job> <its result> <must it have run: anything but "false" means yes>
+          check() {
+            if [ "$3" != "false" ]; then
+              [ "$2" = "success" ] && { echo "ok    $1: success"; return; }
+              echo "::error::$1 had to run and ended '$2' (only 'success' passes)."
+            else
+              [ "$2" = "skipped" ] && { echo "ok    $1: skipped by the path filter"; return; }
+              echo "::error::$1 was not selected by the path filter but ended '$2' (expected 'skipped')."
+            fi
+            fail=1
+          }
+          check changes "$CHANGES" true
+          if [ "$CHANGES" = "success" ]; then
+            check frontend "$FRONTEND" "$WANT_FRONTEND"
+            check rust-lint "$RUST_LINT" "$WANT_RUST"
+            check rust-test "$RUST_TEST" "$WANT_RUST"
           fi
+          exit "$fail"

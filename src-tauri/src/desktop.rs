@@ -158,6 +158,7 @@ pub fn setup(
     app: &mut tauri::App,
     handle: &Handle,
     in_background: bool,
+    data_dir: Option<std::path::PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = app.handle();
     let hotkeys = Arc::new(PluginHotkeys {
@@ -169,7 +170,7 @@ pub fn setup(
         hotkeys: Some(hotkeys),
         autostart: Arc::new(PluginAutostart(app.clone())),
     };
-    crate::init_with(app, handle, None, seams)?;
+    crate::init_with(app, handle, data_dir, seams)?;
 
     app.manage(Tray::default());
     if let Err(err) = create_tray(app) {

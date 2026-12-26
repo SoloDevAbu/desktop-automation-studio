@@ -1,0 +1,38 @@
+# Criterion benchmarks for the hot paths. This package is deliberately NOT a workspace member
+# (see `exclude` in the root Cargo.toml): criterion and its dependencies are then never compiled
+# by `cargo test --workspace`, Clippy or the release build. Run with:
+#
+#   cd benches && cargo bench
+#
+# See docs/PERFORMANCE.md.
+[package]
+name = "das-benches"
+description = "Benchmarks for the engine and the store."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+das-core = { path = "../crates/core" }
+das-store = { path = "../crates/store" }
+serde_json = "1"
+
+[dev-dependencies]
+# No plots, no rayon: the report on the terminal is all that is needed.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+tempfile = "3"
+
+[[bench]]
+name = "engine"
+harness = false
+
+[[bench]]
+name = "store"
+harness = false
+
+# Measure what ships: the same optimisation settings as the application's release profile
+# (panic = "abort" is left out because the bench harness needs unwinding).
+[profile.bench]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
