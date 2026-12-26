@@ -72,16 +72,16 @@ Budgets were set before the first line of code and are measured, not estimated. 
 
 | Metric | Budget | Measured |
 |---|---|---|
-| Idle RAM in the tray, started at login (no window) | ≤ 30 MB | 15.7 MB, one process |
-| Idle RAM in the tray, after closing the window | ≤ 30 MB | 29.0 MB, one process |
-| Idle CPU in the tray, folder watch + schedule armed | ~0 % | 0 ms of CPU time in a minute |
-| Windows installer | ≤ 10 MB | 3.28 MB |
-| Cold start to usable window | < 1 s | window in 0.06 s, content in 0.83 s (median of 6) on a quiet machine; 1.0–1.6 s when it is short of memory |
-| Initial JavaScript (gzip) | ≤ 200 KB | 74.6 KB |
+| Idle RAM in the tray, started at login (no window) | ≤ 30 MB | 15.8 MB, one process |
+| Idle RAM in the tray, after closing the window | ≤ 30 MB | 29.4 MB, one process |
+| Idle CPU in the tray, folder watch + schedule armed | ~0 % | 0 ms of CPU time in 150 s |
+| Windows installer | ≤ 10 MB | 3.30 MB |
+| Cold start to usable window | < 1 s | window in 0.05 s, content in 0.93 s (median of 6, machine short of memory); 0.83 s on a quiet machine |
+| Initial JavaScript (gzip) | ≤ 200 KB | 75.2 KB |
 
-Installers from the release workflow: Windows 3.28 MB, macOS universal dmg 8.22 MB, Linux deb 4.86 MB, Linux AppImage 79.7 MB (it carries its own WebKitGTK).
+Installers from the release workflow: Windows 3.3 MB, macOS universal dmg 8.22 MB, Linux deb 4.86 MB, Linux AppImage 79.7 MB (it carries its own WebKitGTK).
 
-How it stays small: the engine is plain Rust with no web view dependency, triggers wait on OS events instead of polling, closing the window destroys the web view instead of hiding it, history is size-capped, pages are lazy chunks, crate feature lists are minimal, and the release profile optimises for size with fat LTO.
+How it stays small: the engine is plain Rust with no web view dependency, triggers wait on OS events (a folder watch adds one cheap check every 30 s), closing the window destroys the web view instead of hiding it, history is size-capped, pages are lazy chunks, crate feature lists are minimal, and the release profile optimises for size with fat LTO.
 
 ## Stack and layout
 

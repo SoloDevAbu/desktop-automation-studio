@@ -10,12 +10,12 @@ and the four trigger types included).
 
 | Metric | Budget | Measured | Result | Enforced by |
 |---|---|---|---|---|
-| Idle RAM in the tray, started with `--background` | ≤ 30 MB | **15.7 MB** working set (3.1 MB private), 1 process | ok | `scripts/measure-idle.ps1` (local) |
-| Idle RAM in the tray, after closing the window | ≤ 30 MB | **29.0 MB** working set (5.0 MB private), 1 process | ok, 1 MB to spare | `scripts/measure-idle.ps1` (local) |
-| Idle CPU in the tray, one folder watch + one schedule armed | ~0 % | **0 ms** of CPU time in 61 s, both modes | ok | `scripts/measure-idle.ps1` (local) |
-| Windows installer (NSIS) | ≤ 10 MB | **3.28 MB** | ok | `release.yml` fails above the budget |
-| Cold start to usable window | < 1 s | window after **54–64 ms**; content on screen after **832 ms** median on a quiet machine (6 runs, 798–869 ms), 1.0–1.6 s when the machine is short of memory | ok when quiet, missed under memory pressure | `scripts/measure-startup.ps1` (local) |
-| Initial JS (gzip) | ≤ 200 KB | **74.6 KB** | ok | `ci.yml` `frontend` job fails above the budget |
+| Idle RAM in the tray, started with `--background` | ≤ 30 MB | **15.8 MB** working set (3.1 MB private), 1 process | ok | `scripts/measure-idle.ps1` (local) |
+| Idle RAM in the tray, after closing the window | ≤ 30 MB | **29.4 MB** working set (5.1 MB private), 1 process | ok, 0.6 MB to spare | `scripts/measure-idle.ps1` (local) |
+| Idle CPU in the tray, one folder watch + one schedule armed | ~0 % | **0 ms** of CPU time in 150 s, both modes | ok | `scripts/measure-idle.ps1` (local) |
+| Windows installer (NSIS) | ≤ 10 MB | **3.30 MB** | ok | `release.yml` fails above the budget |
+| Cold start to usable window | < 1 s | window after **48 ms**; content on screen after **934 ms** median (6 runs, 848–1315 ms, with 340–590 MB of memory free); 832 ms on a quiet machine with an earlier build; up to 1.6 s at the worst | ok on the median, single runs over | `scripts/measure-startup.ps1` (local) |
+| Initial JS (gzip) | ≤ 200 KB | **75.2 KB** | ok | `ci.yml` `frontend` job fails above the budget |
 
 "Working set" is the physical memory of the whole process tree, the number Task Manager shows as
 memory; "private" is the part that belongs to the process alone.
@@ -37,16 +37,20 @@ Machine: HP laptop, Intel Core i5-10310U (4 cores, 1.7 GHz), 8 GB RAM, NVMe SSD,
   long as the process) should be measured with `scripts/measure-idle.ps1` before it is merged.
 - **Start-up is dominated by WebView2, not by the application.** The window exists about 50 ms
   after the process starts. The page starts loading at about 690 ms (that is WebView2 starting
-  its processes) and paints 140 ms later. The 74.6 KB initial bundle is not where the time goes.
+  its processes) and paints 140 ms later. The 75.2 KB initial bundle is not where the time goes.
 - **Start-up depends on the state of the machine.** With under 1 GB of the 8 GB free (another
   build and a browser running) the same executable needed 1.0–1.6 s to show content, and an
   older build measured next to it, run by run, was just as slow (medians 1527 ms and 1568 ms
   over 7 interleaved runs each). The extra time is all before the page starts loading, that is,
   in WebView2 starting its processes. The budget holds on an idle machine and not on a
-  memory-starved one; nothing in the application moves that number.
-- **Idle CPU is zero because nothing polls.** The folder watch waits on OS file events and the
-  schedule sleeps until it is due. The only polling trigger is "app started or closed" (every
-  3 s, see [TRIGGERS.md](TRIGGERS.md)); it was not enabled in this measurement.
+  memory-starved one; nothing in the application moves that number. The final build was only
+  ever measured with 340–590 MB free: median 934 ms, slowest run (the first) 1315 ms.
+- **Idle CPU is too small to measure.** The folder watch waits on OS file events and the
+  schedule sleeps until it is due. While a folder watch is armed its folder is also looked at
+  every 30 s (one `stat`), so the process does wake up; over 150 s, five such checks, Windows
+  still reported 0 ms of CPU time (its clock counts in steps of about 16 ms). The one trigger
+  that polls often is "app started or closed" (every 3 s, see [TRIGGERS.md](TRIGGERS.md)); it
+  was not enabled in this measurement.
 
 ### Sizes
 
@@ -54,10 +58,12 @@ Local build (`pnpm tauri build --bundles nsis`, Windows x64):
 
 | File | Size |
 |---|---|
-| `desktop-automation-studio.exe` | 8.13 MB (8,528,384 bytes) |
-| `Desktop Automation Studio_0.1.0_x64-setup.exe` | 3.28 MB (3,438,085 bytes) |
+| `desktop-automation-studio.exe` | 8.19 MB (8,585,216 bytes) |
+| `Desktop Automation Studio_0.1.0_x64-setup.exe` | 3.30 MB (3,458,003 bytes) |
 
-Release workflow, manual run on this branch (run 51928749218, nothing published):
+Release workflow, manual run on this branch (run 51928749218, nothing published). It ran
+before the last Phase 4 changes were merged, which is why its Windows figures are slightly
+below the local build above:
 
 | OS | Installer | Size | Executable |
 |---|---|---|---|
@@ -69,8 +75,8 @@ Release workflow, manual run on this branch (run 51928749218, nothing published)
 The AppImage is large because that format carries its own copy of WebKitGTK and its libraries;
 the `.deb` uses the system's. Only the Windows installer has a budget.
 
-Frontend chunks (gzip): initial `index` 74.6 KB; lazy: editor 91.8 KB, browser-preview mock
-14.4 KB, history 5.6 KB, settings 2.5 KB, templates 2.0 KB, three shared helpers 1.4 KB.
+Frontend chunks (gzip): initial `index` 75.2 KB; lazy: editor 92.2 KB, browser-preview mock
+16.1 KB, history 5.6 KB, settings 2.8 KB, templates 2.0 KB, three shared helpers 1.4 KB.
 
 ## Benchmarks
 
