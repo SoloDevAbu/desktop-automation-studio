@@ -365,6 +365,8 @@ pub struct FileFire {
     pub old_path: Option<PathBuf>,
     /// The watched folder.
     pub folder: PathBuf,
+    /// Size of the file in bytes when it was looked at; `None` for a removed file.
+    pub size: Option<u64>,
     /// When the change was first noticed.
     pub seen_at: Duration,
 }
@@ -389,6 +391,7 @@ impl FileFire {
             "event": self.change.as_str(),
             "old_path": self.old_path.as_deref().map(text),
             "folder": text(&self.folder),
+            "size": self.size,
         })
     }
 }
@@ -657,7 +660,8 @@ impl Debouncer {
     ) -> Option<FileFire> {
         let watch = self.watches.get(&candidate.key)?;
         let repeats = STALE_CREATES || self.repeats_creations;
-        let fire = |candidate: Candidate| FileFire {
+        let fire = |candidate: Candidate, size: Option<u64>| FileFire {
+            size,
             key: candidate.key,
             path: candidate.path,
             change: candidate.change,
@@ -666,7 +670,7 @@ impl Debouncer {
             seen_at: candidate.seen_at,
         };
         if candidate.change == Change::Removed {
-            return Some(fire(candidate));
+            return Some(fire(candidate, None));
         }
         let (stamp, readable) = match probe {
             // Gone again, or a folder.
@@ -708,7 +712,7 @@ impl Debouncer {
                     }
                 }
             }
-            return Some(fire(candidate));
+            return Some(fire(candidate, Some(stamp.0)));
         }
         let entry = Pending {
             change: candidate.change,
@@ -979,6 +983,10 @@ mod tests {
         assert_eq!(payload["event"], "created");
         assert_eq!(payload["old_path"], Value::Null);
         assert_eq!(
+            payload["size"], 1,
+            "the size the file had when it was looked at"
+        );
+        assert_eq!(
             PathBuf::from(payload["path"].as_str().unwrap()),
             PathBuf::from("/in/Photo.JPG")
         );
@@ -1062,6 +1070,35 @@ mod tests {
         assert_eq!(fired[0].path, PathBuf::from("/in/new.txt"));
         assert_eq!(fired[0].old_path, Some(PathBuf::from("/in/old.txt")));
         assert_eq!(fired[0].payload()["event"], "renamed");
+    }
+
+    /// Firefox creates the final name as an empty placeholder next to `name.part`, then moves
+    /// the finished download over it. The placeholder fires with size 0, so a workflow can tell
+    /// it from the finished file, which fires again with its real size.
+    #[test]
+    fn an_empty_placeholder_and_the_finished_download_report_their_sizes() {
+        let mut d = debouncer(spec());
+        d.raw(&raw(RawKind::Create, "/in/report.pdf"), ms(0));
+        let placeholder = fires(&mut d, ms(500), file(0));
+        assert_eq!(placeholder.len(), 1);
+        assert_eq!(placeholder[0].payload()["size"], 0);
+
+        d.raw(&raw(RawKind::RenameFrom, "/in/report.pdf.part"), ms(9_000));
+        d.raw(&raw(RawKind::RenameTo, "/in/report.pdf"), ms(9_005));
+        let finished = fires(&mut d, ms(9_600), file(48_213));
+        assert_eq!(finished.len(), 1, "the finished file fires again");
+        assert_eq!(finished[0].path, PathBuf::from("/in/report.pdf"));
+        assert_eq!(finished[0].payload()["size"], 48_213);
+        // Where the OS repeats creations (macOS) the second report is a modification.
+        assert!(matches!(
+            finished[0].change,
+            Change::Renamed | Change::Modified
+        ));
+
+        // A removed file has no size.
+        d.raw(&raw(RawKind::Remove, "/in/report.pdf"), ms(20_000));
+        let removed = fires(&mut d, ms(20_600), Probe::Missing);
+        assert_eq!(removed[0].payload()["size"], Value::Null);
     }
 
     #[test]

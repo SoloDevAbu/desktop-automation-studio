@@ -38,6 +38,7 @@ Payload:
 | `event` | string | `created`, `renamed`, `modified` or `removed`. |
 | `old_path` | string \| null | Previous path of a renamed file, when the OS reported it. |
 | `folder` | string | The watched folder. |
+| `size` | number \| null | Size in bytes when the file was looked at; null for `removed`. A browser that creates the final file name empty while it downloads (Firefox) fires with `size` 0 first and again when the download has replaced it. |
 
 Only files fire, not folders. With `recursive`, a folder that is moved or copied into the watched
 folder is read once (at most 20 000 entries, 32 levels deep, links not followed) and every
@@ -104,7 +105,8 @@ same as local ISO 8601 text).
 
 Registered system-wide through `tauri-plugin-global-shortcut`. A shortcut that cannot be parsed,
 that another application owns, or that two workflows both ask for puts the trigger in the `error`
-state with a message; nothing panics. Payload: `shortcut`, `pressed_at`.
+state with a message; nothing panics. Payload: `shortcut`, `pressed_at` (ms since 1970) and
+`pressed_time` (the same moment as local ISO 8601 text, e.g. `2026-03-14T09:30:00+01:00`).
 
 ### `trigger.app_launched` — App started or closed
 
@@ -116,7 +118,8 @@ state with a message; nothing panics. Payload: `shortcut`, `pressed_at`.
 There is no portable event for this, so the process list is compared every 3 s — only while an
 enabled workflow uses this trigger; otherwise nothing polls. One look costs a few milliseconds of
 CPU on a typical desktop and no memory between looks. Programs already running when the trigger
-is armed do not fire. Payload: `name`, `event`, `count`, `detected_at`.
+is armed do not fire. Payload: `name`, `event`, `count`, `detected_at` (ms since 1970) and
+`detected_time` (the same moment as local ISO 8601 text).
 
 ## Guard rails
 

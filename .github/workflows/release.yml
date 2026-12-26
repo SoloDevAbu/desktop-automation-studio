@@ -88,8 +88,9 @@ jobs:
 
   publish:
     name: publish draft release
-    # Only a tag publishes. A manual run stops after `build`.
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    # Only a pushed tag publishes. A manual run stops after `build`, also when it was started
+    # with a v* tag selected as its ref: without the event check that run would publish too.
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

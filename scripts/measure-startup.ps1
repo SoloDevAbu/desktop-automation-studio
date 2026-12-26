@@ -13,7 +13,18 @@
   Budget: median lcp < 1000 ms (docs/PLAN.md: cold start to usable window < 1 s). Exits 1 when
   it is missed. The first run after a build or a reboot is the coldest; all runs are listed.
 
-  The application must not be running. It uses the normal data folder and changes nothing in it.
+  A run whose paint times cannot be read fails the script instead of being counted: the page
+  reports no paint while the screen is locked, the window is covered or minimised, or the
+  remote session is disconnected.
+
+  Data safety: your own data folder is never read or written. The application is started with
+  DAS_DATA_DIR pointing at a new temporary folder with an empty database, so none of your
+  workflows is armed or run, and the script stops if the executable does not open its database
+  there (one built before that variable existed). The temporary folder is deleted afterwards.
+  The application must not be running: it is single-instance.
+
+  Needs the seeding tool, which creates the empty database: built on first use with
+  `cargo build --release --bin das-seed` in benches/.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\measure-startup.ps1 -Runs 5
 #>
@@ -57,16 +68,18 @@ $timings = @'
 })()
 '@
 
-$previousArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+$work = New-MeasureFolder
 $results = @()
 try {
+    # Every run opens the same existing, empty database: none of them pays for creating it.
+    Initialize-MeasureDatabase $work
     for ($run = 1; $run -le $Runs; $run++) {
-        $process = Start-Process -FilePath $Exe -PassThru
+        $process = Start-AppIsolated $Exe $work @() @{ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port" }
         try {
             $handle = Wait-MainWindow $process
             $windowAt = Get-Date
             if ($handle -eq [IntPtr]::Zero) { throw 'No window appeared within 15 s.' }
+            Assert-AppUsesDataDir $process $work
             $started = $process.StartTime
             $startedMs = ([DateTimeOffset]$started).ToUnixTimeMilliseconds()
             $page = Get-CdpPage $Port
@@ -78,13 +91,7 @@ try {
                 if (-not ($paint -and $paint.rendered)) { Start-Sleep -Milliseconds 250 }
             }
             if (-not ($paint -and $paint.rendered)) { throw 'The page did not render the application.' }
-            $results += [pscustomobject]@{
-                Run       = $run
-                WindowMs  = [math]::Round(($windowAt - $started).TotalMilliseconds)
-                PageMs    = [math]::Round($paint.origin - $startedMs)
-                FcpMs     = [math]::Round($paint.origin + $paint.fcp - $startedMs)
-                LcpMs     = [math]::Round($paint.origin + $paint.lcp - $startedMs)
-            }
+            $results += ConvertTo-StartupRun $run ($windowAt - $started).TotalMilliseconds $startedMs $paint
         } finally {
             Stop-ProcessTree $process.Id
             $process.WaitForExit(5000) | Out-Null
@@ -92,7 +99,7 @@ try {
         }
     }
 } finally {
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previousArgs
+    Remove-MeasureFolder $work
 }
 
 function Get-Median([double[]]$Values) {

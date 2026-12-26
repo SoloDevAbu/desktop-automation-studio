@@ -1,6 +1,6 @@
 {
   "name": "Uptime check every 5 minutes",
-  "description": "Requests a web page every five minutes and writes a warning to the run log when it does not answer with a success status; the history page then shows when the site was down. Set the URL, then enable the workflow. Replace the warning with a webhook call to be notified. Trigger: schedule (interval).",
+  "description": "Requests a web page every five minutes and writes a warning to the run log when it is down: no answer at all (unknown host, refused connection, timeout) or an answer with an error status. The history page then shows when the site was down. Set the URL, then enable the workflow. Replace the warning with a webhook call to be notified. Trigger: schedule (interval).",
   "category": "Network",
   "nodes": [
     {
@@ -18,7 +18,8 @@
         "method": "GET",
         "url": "https://example.com",
         "timeout": 15,
-        "fail_on_error": false
+        "fail_on_error": false,
+        "fail_on_unreachable": false
       },
       "position": { "x": 260, "y": 80 }
     },
@@ -44,7 +45,7 @@
       "type": "util.log",
       "name": "Report down",
       "config": {
-        "message": "{{ input.url }} answered with status {{ input.status }}",
+        "message": "{{ input.url }} is down: status {{ input.status }} {{ input.error }}",
         "level": "warn"
       },
       "position": { "x": 780, "y": 160 }

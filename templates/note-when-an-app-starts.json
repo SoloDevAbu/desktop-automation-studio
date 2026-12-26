@@ -16,7 +16,7 @@
       "name": "Append a line",
       "config": {
         "path": "/path/to/app-log.txt",
-        "content": "{{ input.name }} {{ input.event }} at {{ input.detected_at }}\n",
+        "content": "{{ input.name }} {{ input.event }} at {{ input.detected_time }}\n",
         "on_conflict": "append"
       },
       "position": { "x": 260, "y": 0 }

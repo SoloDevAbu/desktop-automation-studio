@@ -1,13 +1,13 @@
 {
   "name": "Nightly zip backup",
-  "description": "Every night at 02:00 packs a folder into a zip archive with the date in its name, e.g. Documents_2026-03-14.zip. A night the computer was off or asleep is skipped, not caught up. Set the folder and the archive file, then enable the workflow. Trigger: schedule (cron).",
+  "description": "Every night at 02:00 packs a folder into a zip archive with the date in its name, e.g. Documents_2026-03-14.zip. A night the computer was off or asleep is made up for: the backup runs once when the computer is next on. Set the folder and the archive file, then enable the workflow. Trigger: schedule (cron).",
   "category": "Backup",
   "nodes": [
     {
       "id": "nightly",
       "type": "trigger.schedule",
       "name": "Every night at 02:00",
-      "config": { "mode": "cron", "cron": "0 2 * * *" },
+      "config": { "mode": "cron", "cron": "0 2 * * *", "catch_up": true },
       "position": { "x": 0, "y": 0 }
     },
     {

@@ -840,3 +840,37 @@ fn a_long_schedule_is_remembered_in_the_settings_table() {
     assert!(trigger_status(&app, Some("h")).is_empty());
     assert_eq!(read(&store), None, "forgotten with the workflow");
 }
+
+/// The data folder override of the desktop build: only an absolute path is taken, and a value
+/// that cannot be used is an error rather than a silent fall-back to the real folder.
+#[test]
+fn the_data_folder_override_takes_only_an_absolute_path() {
+    use crate::data_dir_override;
+    use std::ffi::OsString;
+
+    assert_eq!(data_dir_override(None), Ok(None));
+    assert_eq!(data_dir_override(Some(OsString::new())), Ok(None));
+
+    let absolute = std::env::temp_dir().join("das-elsewhere");
+    assert_eq!(
+        data_dir_override(Some(absolute.clone().into_os_string())),
+        Ok(Some(absolute))
+    );
+
+    let err = data_dir_override(Some(OsString::from("measure/data"))).expect_err("relative");
+    assert!(
+        err.contains("DAS_DATA_DIR must be an absolute path"),
+        "{err}"
+    );
+}
+
+/// What the override is passed to: the application keeps everything in the folder it is given
+/// and reports that folder, so nothing is read from or written to the platform data folder.
+#[test]
+fn the_application_lives_entirely_in_the_folder_it_is_given() {
+    let app = test_app();
+    let info: crate::library::commands::StorageInfo = app.invoke("storage_info", json!({}));
+    assert_eq!(PathBuf::from(&info.data_dir), app.data_dir);
+    assert!(PathBuf::from(&info.database_file).starts_with(&app.data_dir));
+    assert!(app.data_dir.join("automation.sqlite3").is_file());
+}

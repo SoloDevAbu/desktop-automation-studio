@@ -170,12 +170,41 @@ How they work, and what to keep in mind:
   the largest contentful paint, when the workflow list is on screen. A normally started app has
   no debug port. The first run after a reboot is slower than these warm-cache runs and cannot be
   automated; the script lists every run so the first can be compared.
-- **Idle** needs workflows with triggers. The application has one data folder per user and is
-  single-instance, so the script refuses to run while the app is open, moves the existing data
-  folder aside, creates two enabled workflows with `das-seed` (a small tool in `benches/` that
-  writes workflows through the store's own code), measures, and puts the data folder back. Pass
-  `-UseCurrentData` to measure your own setup instead. It waits 30 s, then samples for 60 s.
+- **Idle** needs workflows with triggers: the script creates two enabled ones (a folder watch and
+  a schedule) with `das-seed`, a small tool in `benches/` that writes workflows through the
+  store's own code. It waits 30 s, then samples for 60 s.
+- **Your own data is not touched by either script.** Both start the application with
+  `DAS_DATA_DIR` set to a new temporary folder (see below) and delete that folder afterwards;
+  the start-up script uses an empty database, so none of your workflows is armed, caught up or
+  killed half-way. Both refuse to run while the application is open, because it is
+  single-instance, and both stop the started process at once if it did not open its database in
+  the temporary folder, which is what an executable built before the override existed would do.
+- A start-up run whose paint times the page did not report is an error, not a result. That
+  happens when the window cannot paint: locked screen, covered or minimised window,
+  disconnected remote session.
+- On Linux the idle script reads CPU time from `/proc/<pid>/stat` (10 ms steps); `ps` there
+  counts whole seconds, which cannot show a budget of 0.3 s per minute. macOS keeps `ps`,
+  which reports hundredths.
 - CPU is the CPU time the process tree used during the sample, as a share of one core.
+
+### Another data folder: `DAS_DATA_DIR`
+
+The application keeps its database in the platform's data folder for the signed-in user. Setting
+the environment variable `DAS_DATA_DIR` to an absolute path before starting it makes it use
+that folder instead (created if missing); Settings → Storage shows the folder in use. It exists
+for measurements and experiments. A relative path stops the start with an error instead of
+falling back to the real folder.
+
+Two things do not follow the variable, so keep them in mind when using it by hand:
+
+- **Single instance.** There is still one instance per user. Starting the application while
+  another one runs brings that one forward, whatever folder either was given.
+- **Launch at login.** The login entry starts the application without the variable, on the real
+  data. Switching "Launch at login" on in an instance started with `DAS_DATA_DIR` therefore
+  registers a normal start, not a start on that folder.
+
+The helper tests are `scripts/tests/common.tests.ps1` and `scripts/tests/measure-idle-test.sh`;
+CI runs both in the `frontend` job.
 
 ## Where CI enforces the budgets
 

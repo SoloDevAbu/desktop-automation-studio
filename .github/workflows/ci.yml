@@ -44,7 +44,9 @@ jobs:
               - '.nvmrc'
               - '.prettierrc*'
               - '.prettierignore'
-              - 'scripts/bundle-size.mjs'
+              - 'scripts/**'
+              # The browser preview and its tests load the template files too.
+              - 'templates/**'
               - '.github/workflows/**'
               - '.github/scripts/**'
             rust:
@@ -101,6 +103,12 @@ jobs:
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: pnpm-store-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
+      - name: Gate and workflow rules
+        run: bash .github/scripts/ci-gate-test.sh
+      - name: Measurement script tests
+        run: |
+          bash scripts/tests/measure-idle-test.sh
+          pwsh -NoProfile -File scripts/tests/common.tests.ps1
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck

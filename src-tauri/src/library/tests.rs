@@ -809,19 +809,35 @@ fn file_event(folder: &Path, name: &str) -> Value {
         "event": "created",
         "old_path": null,
         "folder": folder.to_string_lossy(),
+        "size": std::fs::metadata(&path).map(|meta| meta.len()).ok(),
     })
 }
 
 /// Stores a trigger template with its placeholders pointing into `folder` and runs it the way
 /// its trigger would: from the trigger node, with `payload`. Returns the log messages.
 fn fire_template(app: &TestApp, template_id: &str, folder: &Path, payload: Value) -> Vec<String> {
+    fire_template_with(app, template_id, folder, payload, ("", ""))
+}
+
+/// Like [`fire_template`], with one more piece of the template text replaced first.
+fn fire_template_with(
+    app: &TestApp,
+    template_id: &str,
+    folder: &Path,
+    payload: Value,
+    (find, replacement): (&str, &str),
+) -> Vec<String> {
     let (_, source) = TEMPLATES
         .iter()
         .find(|(id, _)| *id == template_id)
         .expect("template exists");
     let root = folder.to_string_lossy().replace('\\', "/");
-    let template = templates::parse(template_id, &source.replace("/path/to", &root))
-        .unwrap_or_else(|err| panic!("{err}"));
+    let mut source = source.replace("/path/to", &root);
+    if !find.is_empty() {
+        assert!(source.contains(find), "{template_id} has no `{find}`");
+        source = source.replace(find, replacement);
+    }
+    let template = templates::parse(template_id, &source).unwrap_or_else(|err| panic!("{err}"));
     let registry = build_registry();
     let trigger = template
         .workflow
@@ -879,6 +895,54 @@ fn the_trigger_templates_do_their_job_when_the_trigger_fires() {
     );
     assert!(logs.is_empty(), "{logs:?}");
     assert!(downloads.join("movie.mkv.crdownload").is_file());
+    // Chrome and Edge then rename the finished file to its final name.
+    std::fs::rename(
+        downloads.join("movie.mkv.crdownload"),
+        downloads.join("movie.mkv"),
+    )
+    .expect("rename");
+    let mut renamed = file_event(&downloads, "movie.mkv");
+    renamed["event"] = json!("renamed");
+    let logs = fire_template(&app, "sort-new-downloads", &root, renamed);
+    assert!(last(&logs).starts_with("Moved movie.mkv to "), "{logs:?}");
+    assert!(downloads.join("MKV/movie.mkv").is_file());
+
+    // Firefox creates the final name empty next to `name.part`. The placeholder must stay, or
+    // the finished download would land beside the moved one as `setup (1).zip`.
+    write("Downloads/setup.zip", b"");
+    write("Downloads/setup.zip.part", b"half");
+    for name in ["setup.zip", "setup.zip.part"] {
+        let logs = fire_template(
+            &app,
+            "sort-new-downloads",
+            &root,
+            file_event(&downloads, name),
+        );
+        assert!(logs.is_empty(), "{name}: {logs:?}");
+        assert!(downloads.join(name).is_file(), "{name} stays");
+    }
+    assert!(!downloads.join("ZIP").exists());
+    // The download finishes: the part file replaces the placeholder.
+    std::fs::write(downloads.join("setup.zip.part"), b"whole").expect("write");
+    std::fs::rename(
+        downloads.join("setup.zip.part"),
+        downloads.join("setup.zip"),
+    )
+    .expect("rename");
+    let mut finished = file_event(&downloads, "setup.zip");
+    finished["event"] = json!("renamed");
+    let logs = fire_template(&app, "sort-new-downloads", &root, finished);
+    assert!(last(&logs).starts_with("Moved setup.zip to "), "{logs:?}");
+    let sorted: Vec<String> = std::fs::read_dir(downloads.join("ZIP"))
+        .expect("type folder")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(sorted, ["setup.zip"], "one file, under its own name");
+    assert_eq!(
+        std::fs::read(downloads.join("ZIP/setup.zip")).expect("moved"),
+        b"whole"
+    );
 
     // A dropped image gets a resized copy in the other folder; the original stays.
     write("Inbox/pixel.bmp", ONE_PIXEL_BMP);
@@ -903,18 +967,50 @@ fn the_trigger_templates_do_their_job_when_the_trigger_fires() {
         .collect();
     assert_eq!(archives.len(), 1);
 
+    // The uptime check reports a site that does not answer at all, instead of failing the run:
+    // a notification the user puts on that branch must fire for a real outage.
+    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("address")
+        .port();
+    let unreachable = format!("http://127.0.0.1:{closed_port}/");
+    let due = json!({ "scheduled_at": 0, "fired_at": 0, "scheduled_time": "", "fired_time": "" });
+    let logs = fire_template_with(
+        &app,
+        "uptime-check-every-5-minutes",
+        &root,
+        due,
+        ("https://example.com", &unreachable),
+    );
+    let report = last(&logs);
+    assert!(
+        report.starts_with(&format!(
+            "{unreachable} is down: status 0 could not connect"
+        )),
+        "{logs:?}"
+    );
+
     // Each start of the program adds a line to the file.
     for _ in 0..2 {
-        let started =
-            json!({ "name": "notepad.exe", "event": "started", "count": 1, "detected_at": 0 });
+        let started = json!({
+            "name": "notepad.exe",
+            "event": "started",
+            "count": 1,
+            "detected_at": 0,
+            "detected_time": "2026-03-14T09:30:00+01:00",
+        });
         fire_template(&app, "note-when-an-app-starts", &root, started);
     }
     let noted = std::fs::read_to_string(root.join("app-log.txt")).expect("written");
     assert_eq!(noted.lines().count(), 2, "{noted:?}");
-    assert!(noted.starts_with("notepad.exe started at "), "{noted:?}");
+    assert!(
+        noted.starts_with("notepad.exe started at 2026-03-14T09:30:00+01:00\n"),
+        "a readable time, not milliseconds: {noted:?}"
+    );
 
     // The hotkey template reports what the command printed.
-    let pressed = json!({ "shortcut": "Ctrl+Alt+R", "pressed_at": 0 });
+    let pressed = json!({ "shortcut": "Ctrl+Alt+R", "pressed_at": 0, "pressed_time": "" });
     let logs = fire_template(&app, "hotkey-run-a-script", &root, pressed);
     assert!(last(&logs).starts_with("Exit code 0: "), "{logs:?}");
 }

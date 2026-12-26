@@ -1,6 +1,6 @@
 {
   "name": "Check that a website is up",
-  "description": "Requests a web page and writes a warning to the run log when it does not answer with a success status. Set the URL in the request step; replace the warning with a webhook call to be notified. Trigger: manual; a schedule trigger turns it into a simple uptime monitor.",
+  "description": "Requests a web page and writes a warning to the run log when it is down: no answer at all or an answer with an error status. Set the URL in the request step; replace the warning with a webhook call to be notified. Trigger: manual; a schedule trigger turns it into a simple uptime monitor.",
   "category": "Network",
   "nodes": [
     { "id": "start", "type": "trigger.manual", "position": { "x": 0, "y": 80 } },
@@ -12,7 +12,8 @@
         "method": "GET",
         "url": "https://example.com",
         "timeout": 15,
-        "fail_on_error": false
+        "fail_on_error": false,
+        "fail_on_unreachable": false
       },
       "position": { "x": 260, "y": 80 }
     },
@@ -35,7 +36,7 @@
       "type": "util.log",
       "name": "Report down",
       "config": {
-        "message": "{{ input.url }} answered with status {{ input.status }}",
+        "message": "{{ input.url }} is down: status {{ input.status }} {{ input.error }}",
         "level": "warn"
       },
       "position": { "x": 780, "y": 160 }

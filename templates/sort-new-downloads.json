@@ -1,13 +1,13 @@
 {
   "name": "Sort new downloads as they arrive",
-  "description": "Watches a folder and moves every new file into a subfolder named after its type (PDF, JPG, ZIP, ...). Unfinished browser downloads are left alone until they are complete. Set the folder in the first step, then enable the workflow. Trigger: folder watch.",
+  "description": "Watches a folder and moves every new file into a subfolder named after its type (PDF, JPG, ZIP, ...). Unfinished browser downloads (.crdownload, .part and the like) and empty files, such as the placeholder a browser creates while it downloads, are left alone; the file is moved once it is complete. Set the folder in the first step, then enable the workflow. Trigger: folder watch.",
   "category": "Files",
   "nodes": [
     {
       "id": "watch",
       "type": "trigger.file_watch",
       "name": "New file in the folder",
-      "config": { "path": "/path/to/Downloads" },
+      "config": { "path": "/path/to/Downloads", "on_modified": true },
       "position": { "x": 0, "y": 0 }
     },
     {
@@ -15,7 +15,7 @@
       "type": "logic.if",
       "name": "A finished file?",
       "config": {
-        "condition": "input.extension != \"\" && !contains(split(\"crdownload,part,partial,download,tmp\", \",\"), input.extension)"
+        "condition": "input.size > 0 && input.extension != \"\" && !contains(split(\"crdownload,part,partial,download,tmp\", \",\"), input.extension)"
       },
       "position": { "x": 260, "y": 0 }
     },

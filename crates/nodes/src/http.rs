@@ -296,13 +296,21 @@ impl Node for HttpRequest {
                     .description("Fails the step when the status is not 2xx. Turn off to inspect `status` yourself."),
             )
             .field(
+                ConfigField::boolean("fail_on_unreachable", "Fail when the server cannot be reached")
+                    .default(true)
+                    .description(
+                        "Fails the step when there is no answer at all: unknown host, refused connection, timeout. \
+                         Turn off to continue with `ok` false, `status` 0 and the reason in `error`.",
+                    ),
+            )
+            .field(
                 ConfigField::number("max_response_kb", "Response limit (KB)")
                     .default(1024)
                     .integer()
                     .range(Some(1.0), Some(16_384.0))
                     .description("A longer body is cut and `truncated` is set."),
             )
-            .output_field("status", "number", "HTTP status code, e.g. 200.")
+            .output_field("status", "number", "HTTP status code, e.g. 200. 0 when the server could not be reached.")
             .output_field("ok", "boolean", "True for a 2xx status.")
             .output_field("headers", "object", "Response headers, names in lowercase.")
             .output_field("body", "string", "Response body as text (cut at the response limit).")
@@ -311,15 +319,41 @@ impl Node for HttpRequest {
             .output_field("truncated", "boolean", "True when the body was longer than the limit.")
             .output_field("url", "string", "The final URL, after redirects.")
             .output_field("duration_ms", "number", "How long the request took.")
+            .output_field(
+                "error",
+                "string",
+                "Why the server could not be reached; empty when it answered.",
+            )
     }
 
     async fn execute(&self, ctx: &mut NodeContext<'_>) -> Result<NodeOutput, NodeError> {
         let request = build_request(ctx)?;
         let label = format!("{} {}", request.method, request.url);
         ctx.debug(format!("sending {label}"));
-        let response = crate::io::run(ctx, send(request))
-            .await?
-            .map_err(|message| NodeError::new(format!("{label}: {message}")))?;
+        let requested_url = request.url.to_string();
+        let started = Instant::now();
+        let response = match crate::io::run(ctx, send(request)).await? {
+            Ok(response) => response,
+            // No answer at all. A cancelled step never gets here: that is the `?` above.
+            Err(message) => {
+                if ctx.get("fail_on_unreachable").as_bool().unwrap_or(true) {
+                    return Err(NodeError::new(format!("{label}: {message}")));
+                }
+                ctx.warn(format!("{label}: {message}"));
+                return Ok(NodeOutput::new(json!({
+                    "status": 0,
+                    "ok": false,
+                    "headers": {},
+                    "body": "",
+                    "json": null,
+                    "size": 0,
+                    "truncated": false,
+                    "url": requested_url,
+                    "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "error": message,
+                })));
+            }
+        };
 
         let ok = (200..300).contains(&response.status);
         let body = String::from_utf8_lossy(&response.body).into_owned();
@@ -370,6 +404,7 @@ impl Node for HttpRequest {
             "truncated": response.truncated,
             "url": response.url,
             "duration_ms": response.duration_ms,
+            "error": "",
         })))
     }
 }
@@ -674,6 +709,43 @@ mod tests {
             .run(&HttpRequest)
             .expect_err("refused");
         assert!(err.to_string().contains("could not connect"), "{err}");
+
+        // The same two failures continue with `ok` false when asked to.
+        let out = NodeTester::new()
+            .config(json!({
+                "url": format!("http://127.0.0.1:{port}/health"),
+                "timeout": 5,
+                "fail_on_unreachable": false,
+            }))
+            .run(&HttpRequest)
+            .expect("continues")
+            .data;
+        assert_eq!((&out["status"], &out["ok"]), (&json!(0), &json!(false)));
+        assert!(
+            out["error"]
+                .as_str()
+                .expect("error")
+                .contains("could not connect"),
+            "{out}"
+        );
+        assert_eq!(out["url"], format!("http://127.0.0.1:{port}/health"));
+        assert_eq!((&out["body"], &out["json"]), (&json!(""), &Value::Null));
+        let out = server
+            .run(
+                "/slow",
+                json!({ "timeout": 0.3, "fail_on_unreachable": false }),
+            )
+            .expect("continues");
+        assert_eq!(out["status"], 0);
+        assert!(
+            out["error"].as_str().expect("error").contains("timed out"),
+            "{out}"
+        );
+        // An answer has no error text, and an error status is still governed by its own switch.
+        assert_eq!(server.run("/json", json!({})).expect("ok")["error"], "");
+        server
+            .run("/missing", json!({ "fail_on_unreachable": false }))
+            .expect_err("a 404 still fails");
 
         for (url, expected) in [
             ("not a url", "is not valid"),
