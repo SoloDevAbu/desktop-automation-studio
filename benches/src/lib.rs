@@ -20,22 +20,22 @@ pub fn chain_workflow(id: &str, nodes: usize) -> Workflow {
         let (type_id, config, port) = match n % 4 {
             1 => (
                 "logic.set_variable",
-                json!({ "name": format!("v{n}"), "value": "{{ len(input.files) + vars.base }}" }),
+                json!({ "name": format!("v{n}"), "value": "{{ len(trigger.files) + vars.base }}" }),
                 "out",
             ),
             2 => (
                 "logic.if",
-                json!({ "condition": "input.size > 1024 && !vars.dry" }),
+                json!({ "condition": "trigger.size > 1024 && !vars.dry" }),
                 "true",
             ),
             3 => (
                 "logic.filter",
-                json!({ "items": "{{ input.files }}", "condition": "item.size > 10" }),
+                json!({ "items": "{{ trigger.files }}", "condition": "item.size > 10" }),
                 "out",
             ),
             _ => (
                 "util.log",
-                json!({ "message": "Step {{ vars.base + 1 }}: {{ len(input) }} files from {{ trigger.name }}" }),
+                json!({ "message": "Step {{ vars.base + 1 }}: {{ len(trigger.files) }} files from {{ trigger.name }}" }),
                 "out",
             ),
         };
@@ -46,8 +46,8 @@ pub fn chain_workflow(id: &str, nodes: usize) -> Workflow {
             "config": config,
             "position": { "x": 260.0 * n as f64, "y": 0.0 },
         }));
-        // The filter outputs a list, so the node after a filter/log pair reads the trigger again
-        // through its own templates; edges only decide the order here.
+        // Every step reads the trigger payload through its own templates;
+        // the edges only decide the order.
         edges.push(json!({
             "id": format!("n{}:{previous_port}->n{n}:in", n - 1),
             "source": format!("n{}", n - 1),

@@ -36,7 +36,10 @@ fn main() -> ExitCode {
                 db.save_workflow(&workflow).map_err(|err| err.to_string())
             });
         match saved {
-            Ok(summary) => println!("saved {} ({}, enabled: {})", summary.id, summary.name, summary.enabled),
+            Ok(summary) => println!(
+                "saved {} ({}, enabled: {})",
+                summary.id, summary.name, summary.enabled
+            ),
             Err(err) => {
                 eprintln!("{file}: {err}");
                 return ExitCode::FAILURE;
