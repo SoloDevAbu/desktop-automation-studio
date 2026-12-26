@@ -556,8 +556,9 @@ fn background_settings_are_served_changed_and_kept() {
 
     // They are kept in the database, and a restart reads them back. Launch at login is asked
     // from the operating system instead (here: a stand-in that forgets).
-    let data_dir = app.data_dir.clone();
-    drop(app);
+    // The first app stays alive (its `Drop` would delete the folder), as WAL allows.
+    let first = app;
+    let data_dir = first.data_dir.clone();
     let app = build_app(data_dir.clone());
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
