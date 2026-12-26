@@ -29,11 +29,11 @@ It is built to stay out of the way. In the tray it is one process of 16–29 MB 
 
 ## Install
 
-There is no published release yet. Installers are built by the [Release workflow](.github/workflows/release.yml): Windows (NSIS `.exe`), macOS (universal `.dmg`), Linux (`.deb` and `.AppImage`). They are **unsigned**, so the operating system warns on first start:
+There is no published release yet. Installers are built by the [Release workflow](.github/workflows/release.yml): Windows (NSIS `.exe`) and macOS (universal `.dmg`). They are **unsigned**, so the operating system warns on first start:
 
 - **Windows**: SmartScreen shows "Windows protected your PC". Choose *More info* → *Run anyway*. The app needs the WebView2 runtime, which Windows 10 and 11 already include; the installer downloads it if it is missing.
 - **macOS**: right-click the app → *Open* the first time, or allow it under *System Settings → Privacy & Security*.
-- **Linux**: `sudo apt install ./Desktop\ Automation\ Studio_*_amd64.deb`, or make the AppImage executable and run it. The tray icon needs an AppIndicator-compatible desktop.
+- **Linux**: no installer is released for now. The app builds and is tested on Linux, so you can build it from source (`pnpm tauri build --bundles deb`, see below). The tray icon needs an AppIndicator-compatible desktop.
 
 Optional: install [FFmpeg](https://ffmpeg.org/) for the video and audio steps, and Python for the Python script step. The app tells you when a step needs one that is missing.
 
@@ -79,7 +79,7 @@ Budgets were set before the first line of code and are measured, not estimated. 
 | Cold start to usable window | < 1 s | window in 0.05 s, content in 0.93 s (median of 6, machine short of memory); 0.83 s on a quiet machine |
 | Initial JavaScript (gzip) | ≤ 200 KB | 75.2 KB |
 
-Installers from the release workflow: Windows 3.3 MB, macOS universal dmg 8.22 MB, Linux deb 4.86 MB, Linux AppImage 79.7 MB (it carries its own WebKitGTK).
+Installers from the release workflow: Windows 3.3 MB, macOS universal dmg 8.22 MB. Linux installers are not built for now (when last built: deb 4.86 MB, AppImage 79.7 MB).
 
 How it stays small: the engine is plain Rust with no web view dependency, triggers wait on OS events (a folder watch adds one cheap check every 30 s), closing the window destroys the web view instead of hiding it, history is size-capped, pages are lazy chunks, crate feature lists are minimal, and the release profile optimises for size with fat LTO.
 
@@ -120,7 +120,7 @@ Workflows live in `.github/workflows/`. The design goal: a pull request proves t
   - `ci-ok` is the only required check. It is an allowlist: every job must end `success`, or `skipped` when the path filter excluded it. A job that failed, was cancelled, or never got a runner (GitHub reports that as `abandoned`) blocks the merge.
   - Caches (pnpm store, Playwright browser, Rust dependencies) are only **restored** here.
 - **`main.yml`** runs on pushes to `main`. It compares the pushed tree with the head of the merged pull request; with squash-merge on an up-to-date branch they are identical and that pull request's `ci-ok` already covers it, so lint and tests are **not** run again. Its job is to seed the caches pull requests restore: an exact-key lookup that ends in seconds on a hit and builds dependencies once on a miss. Only a direct push or a differing tree runs the full CI.
-- **`release.yml`** runs on `v*` tags or by hand. It builds the installers for all three systems, writes their sizes to the job summary and **fails when the Windows installer exceeds 10 MB**. A tag creates a draft GitHub Release with the installers; a manual run only keeps them as workflow artifacts and publishes nothing, which makes it the on-demand size check for any branch.
+- **`release.yml`** runs on `v*` tags or by hand. It builds the Windows and macOS installers, writes their sizes to the job summary and **fails when the Windows installer exceeds 10 MB**. A tag creates a draft GitHub Release with the installers; a manual run only keeps them as workflow artifacts and publishes nothing, which makes it the on-demand size check for any branch.
 
 `main` is protected: squash-merge only, `ci-ok` required, branch must be up to date.
 

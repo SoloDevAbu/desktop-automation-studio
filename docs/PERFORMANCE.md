@@ -75,6 +75,9 @@ below the local build above:
 The AppImage is large because that format carries its own copy of WebKitGTK and its libraries;
 the `.deb` uses the system's. Only the Windows installer has a budget.
 
+The release workflow has since stopped building the Linux installers (only Windows and macOS
+are released for now); the Linux rows are from that earlier run.
+
 Frontend chunks (gzip): initial `index` 75.2 KB; lazy: editor 92.2 KB, browser-preview mock
 16.1 KB, history 5.6 KB, settings 2.8 KB, templates 2.0 KB, three shared helpers 1.4 KB.
 
