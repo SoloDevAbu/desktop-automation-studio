@@ -10,9 +10,9 @@ and the four trigger types included).
 
 | Metric | Budget | Measured | Result | Enforced by |
 |---|---|---|---|---|
-| Idle RAM in the tray, started with `--background` | ≤ 30 MB | **15.8 MB** working set (3.1 MB private), 1 process | ok | `scripts/measure-idle.ps1` (local) |
-| Idle RAM in the tray, after closing the window | ≤ 30 MB | **29.4 MB** working set (5.1 MB private), 1 process | ok, 0.6 MB to spare | `scripts/measure-idle.ps1` (local) |
-| Idle CPU in the tray, one folder watch + one schedule armed | ~0 % | **0 ms** of CPU time in 150 s, both modes | ok | `scripts/measure-idle.ps1` (local) |
+| Idle RAM in the tray, started with `--background` | ≤ 30 MB | **15.2 MB** working set (3.1 MB private), 1 process | ok | `scripts/measure-idle.ps1` (local) |
+| Idle RAM in the tray, after closing the window | ≤ 30 MB | **29.3 MB** working set (5.1 MB private), 1 process | ok, 0.7 MB to spare | `scripts/measure-idle.ps1` (local) |
+| Idle CPU in the tray, one folder watch + one schedule armed | ~0 % | **0 ms** of CPU time in 120 s, both modes | ok | `scripts/measure-idle.ps1` (local) |
 | Windows installer (NSIS) | ≤ 10 MB | **3.30 MB** | ok | `release.yml` fails above the budget |
 | Cold start to usable window | < 1 s | window after **48 ms**; content on screen after **934 ms** median (6 runs, 848–1315 ms, with 340–590 MB of memory free); 832 ms on a quiet machine with an earlier build; up to 1.6 s at the worst | ok on the median, single runs over | `scripts/measure-startup.ps1` (local) |
 | Initial JS (gzip) | ≤ 200 KB | **75.2 KB** | ok | `ci.yml` `frontend` job fails above the budget |
@@ -58,8 +58,8 @@ Local build (`pnpm tauri build --bundles nsis`, Windows x64):
 
 | File | Size |
 |---|---|
-| `desktop-automation-studio.exe` | 8.19 MB (8,585,216 bytes) |
-| `Desktop Automation Studio_0.1.0_x64-setup.exe` | 3.30 MB (3,458,003 bytes) |
+| `desktop-automation-studio.exe` | 8.19 MB (8,589,824 bytes) |
+| `Desktop Automation Studio_0.1.0_x64-setup.exe` | 3.30 MB (3,460,059 bytes) |
 
 Release workflow, manual run on this branch (run 51928749218, nothing published). It ran
 before the last Phase 4 changes were merged, which is why its Windows figures are slightly

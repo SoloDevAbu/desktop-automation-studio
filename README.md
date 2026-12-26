@@ -72,9 +72,9 @@ Budgets were set before the first line of code and are measured, not estimated. 
 
 | Metric | Budget | Measured |
 |---|---|---|
-| Idle RAM in the tray, started at login (no window) | ≤ 30 MB | 15.8 MB, one process |
-| Idle RAM in the tray, after closing the window | ≤ 30 MB | 29.4 MB, one process |
-| Idle CPU in the tray, folder watch + schedule armed | ~0 % | 0 ms of CPU time in 150 s |
+| Idle RAM in the tray, started at login (no window) | ≤ 30 MB | 15.2 MB, one process |
+| Idle RAM in the tray, after closing the window | ≤ 30 MB | 29.3 MB, one process |
+| Idle CPU in the tray, folder watch + schedule armed | ~0 % | 0 ms of CPU time in 120 s |
 | Windows installer | ≤ 10 MB | 3.30 MB |
 | Cold start to usable window | < 1 s | window in 0.05 s, content in 0.93 s (median of 6, machine short of memory); 0.83 s on a quiet machine |
 | Initial JavaScript (gzip) | ≤ 200 KB | 75.2 KB |
