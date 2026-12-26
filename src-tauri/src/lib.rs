@@ -1,5 +1,5 @@
-//! Thin Tauri shell: application state, commands and event forwarding. Tray, window lifecycle
-//! and autostart arrive in later phases.
+//! Thin Tauri shell: application state, commands, event forwarding, triggers, the tray and the
+//! window's life cycle.
 //!
 //! Business logic belongs in `crates/*`, which never depend on Tauri.
 
@@ -10,9 +10,11 @@ use das_core::{EventSink, ExecutionEvent};
 use tauri::{Emitter, Manager, Runtime};
 use tokio::runtime::Handle;
 
+pub mod background;
 #[cfg(test)]
 mod bindings;
 pub mod commands;
+mod desktop;
 pub mod error;
 pub mod library;
 pub mod state;
@@ -22,7 +24,7 @@ mod tests;
 /// Name of the event carrying [`ExecutionEvent`] payloads to every window.
 pub const EXECUTION_EVENT: &str = "execution-event";
 
-/// Creates the application state and registers it with Tauri.
+/// Creates the application state without any desktop integration and registers it with Tauri.
 ///
 /// `data_dir` overrides the platform application data directory (used by tests).
 pub fn init<R: Runtime>(
@@ -30,22 +32,37 @@ pub fn init<R: Runtime>(
     handle: &Handle,
     data_dir: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let data_dir = match data_dir {
-        Some(dir) => dir,
-        None => app.path().app_data_dir()?,
+    init_with(app, handle, data_dir, background::Seams::headless())
+}
+
+/// Creates the application state, starts the triggers of the enabled workflows and registers
+/// both with Tauri. `seams` is the desktop integration the triggers and settings use.
+pub fn init_with<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    handle: &Handle,
+    data_dir: Option<PathBuf>,
+    seams: background::Seams,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (data_dir, config_dir) = match data_dir {
+        Some(dir) => (dir.clone(), dir),
+        None => (app.path().app_data_dir()?, app.path().app_config_dir()?),
     };
     let emitter = app.clone();
     let ui_sink: Arc<dyn EventSink> = Arc::new(move |event: ExecutionEvent| {
         // No window may be open (tray mode); emitting to nobody is fine.
         let _ = emitter.emit(EXECUTION_EVENT, &event);
     });
-    app.manage(state::AppState::init(&data_dir, handle, ui_sink)?);
+    let state = state::AppState::init(&data_dir, handle, ui_sink)?;
+    let background = background::Background::start(app, handle, &state, &config_dir, seams)?;
+    app.manage(state);
+    app.manage(background);
     Ok(())
 }
 
-/// Adds the commands and the state setup to a Tauri builder.
+/// Adds the commands and a headless state setup to a Tauri builder.
 ///
-/// Generic over the runtime so tests can drive the real commands on the mock runtime.
+/// Generic over the runtime so tests can drive the real commands on the mock runtime. The
+/// desktop build replaces the setup hook with one that adds the tray and the plugins.
 pub fn configure<R: Runtime>(builder: tauri::Builder<R>, handle: Handle) -> tauri::Builder<R> {
     builder
         .plugin(tauri_plugin_dialog::init())
@@ -78,6 +95,9 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>, handle: Handle) -> taur
             library::commands::set_retention,
             library::commands::storage_info,
             library::commands::open_data_folder,
+            background::commands::get_background_settings,
+            background::commands::set_background_settings,
+            background::commands::list_trigger_status,
         ])
 }
 
@@ -87,9 +107,13 @@ pub fn run() {
     let runtime = das_core::build_runtime().expect("failed to start the async runtime");
     tauri::async_runtime::set(runtime.handle().clone());
 
-    configure(tauri::Builder::default(), runtime.handle().clone())
-        .run(tauri::generate_context!())
-        .expect("failed to run Desktop Automation Studio");
+    let handle = runtime.handle().clone();
+    let in_background = background::starts_in_background(std::env::args());
+    configure(desktop::plugins(tauri::Builder::default()), handle.clone())
+        .setup(move |app| desktop::setup(app, &handle, in_background))
+        .build(tauri::generate_context!())
+        .expect("failed to start Desktop Automation Studio")
+        .run(desktop::on_run_event);
 }
 
 /// Version of the headless engine this shell was built with.

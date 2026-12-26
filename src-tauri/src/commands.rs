@@ -15,6 +15,7 @@ use serde_json::Value;
 use tauri::State;
 use ts_rs::TS;
 
+use crate::background::Background;
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
 
@@ -86,6 +87,7 @@ pub async fn create_workflow(
 #[tauri::command]
 pub async fn save_workflow(
     state: State<'_, AppState>,
+    background: State<'_, Background>,
     mut workflow: Workflow,
 ) -> CommandResult<WorkflowSummary> {
     if workflow.schema_version > SCHEMA_VERSION {
@@ -98,10 +100,14 @@ pub async fn save_workflow(
     if workflow.id.is_empty() {
         workflow.id = new_id();
     }
-    Ok(state
+    let stored = workflow.clone();
+    let summary = state
         .store
-        .call(move |db| db.save_workflow(&workflow))
-        .await?)
+        .call(move |db| db.save_workflow(&stored))
+        .await?;
+    // Arms, re-arms or disarms its triggers.
+    background.workflow_changed(workflow);
+    Ok(summary)
 }
 
 /// Stores a copy of a workflow under a new id. The copy starts disabled.
@@ -121,7 +127,12 @@ pub async fn duplicate_workflow(state: State<'_, AppState>, id: String) -> Comma
 
 /// Deletes a workflow and its history, cancelling its running executions first.
 #[tauri::command]
-pub async fn delete_workflow(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+pub async fn delete_workflow(
+    state: State<'_, AppState>,
+    background: State<'_, Background>,
+    id: String,
+) -> CommandResult<()> {
+    background.workflow_removed(&id);
     state.engine.cancel_all(Some(&id));
     let lookup = id.clone();
     if state
@@ -138,21 +149,27 @@ pub async fn delete_workflow(state: State<'_, AppState>, id: String) -> CommandR
 #[tauri::command]
 pub async fn set_workflow_enabled(
     state: State<'_, AppState>,
+    background: State<'_, Background>,
     id: String,
     enabled: bool,
 ) -> CommandResult<WorkflowSummary> {
     let lookup = id.clone();
-    state
+    let summary = state
         .store
         .call(move |db| db.set_workflow_enabled(&lookup, enabled))
         .await?
-        .ok_or_else(|| CommandError::not_found("workflow", &id))
+        .ok_or_else(|| CommandError::not_found("workflow", &id))?;
+    background.workflow_changed(load_workflow(&state, id).await?);
+    Ok(summary)
 }
 
-/// Checks a workflow (saved or not) without running it. An empty list means it can run.
+/// Checks a workflow (saved or not) without running it, including the settings of its trigger
+/// nodes. An empty list means it can run.
 #[tauri::command]
 pub fn validate_workflow(state: State<'_, AppState>, workflow: Workflow) -> Vec<ValidationIssue> {
-    state.engine.validate(&workflow)
+    let mut issues = state.engine.validate(&workflow);
+    issues.extend(das_triggers::validate_workflow(&workflow));
+    issues
 }
 
 /// Starts a manual run of a stored workflow and returns the execution id. Progress arrives as

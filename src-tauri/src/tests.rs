@@ -168,11 +168,15 @@ fn node_metadata_and_app_info_are_served() {
             "logic.if",
             "logic.loop",
             "logic.set_variable",
+            "trigger.app_launched",
+            "trigger.file_watch",
+            "trigger.hotkey",
             "trigger.manual",
+            "trigger.schedule",
             "util.log"
         ]
     );
-    // ... and the action nodes of `das-nodes`.
+    // ... which include the triggers of `das-triggers`, and the action nodes of `das-nodes`.
     for id in [
         "files.move",
         "archive.extract",
@@ -211,7 +215,7 @@ fn node_metadata_and_app_info_are_served() {
 
     let info: AppInfo = app.invoke("app_info", json!({}));
     assert_eq!(info.node_type_count as usize, ids.len());
-    assert_eq!(ids.len(), 7 + 26);
+    assert_eq!(ids.len(), 7 + 4 + 26);
     assert_eq!(info.schema_version, 1);
     assert_eq!(info.engine_version, crate::engine_version());
 }
@@ -481,4 +485,255 @@ fn state_survives_a_restart_and_closes_interrupted_runs() {
             .expect("error")
             .starts_with("Interrupted")
     );
+}
+
+// ---- Background: settings, triggers and their reconciliation ----
+
+use das_triggers::{TriggerState, TriggerStatus};
+
+use crate::background::settings::BackgroundSettings;
+use crate::background::{TRIGGER_STATUS_EVENT, TriggerStatusEvent};
+
+/// A workflow that logs once an hour; far enough away that no test sees it fire.
+fn hourly_workflow(id: &str) -> Workflow {
+    let mut wf = Workflow::new("Hourly");
+    wf.id = id.to_owned();
+    wf.enabled = true;
+    wf.nodes = vec![
+        NodeInstance::new("clock", "trigger.schedule")
+            .with("mode", "interval")
+            .with("every", 1)
+            .with("unit", "hours"),
+        NodeInstance::new("note", "util.log").with("message", "tick"),
+    ];
+    wf.edges = vec![Edge::new("clock", "note")];
+    wf
+}
+
+fn trigger_status(app: &TestApp, workflow_id: Option<&str>) -> Vec<TriggerStatus> {
+    app.invoke("list_trigger_status", json!({ "workflow_id": workflow_id }))
+}
+
+#[test]
+fn background_settings_are_served_changed_and_kept() {
+    let app = test_app();
+    let defaults: BackgroundSettings = app.invoke("get_background_settings", json!({}));
+    assert_eq!(
+        defaults,
+        BackgroundSettings {
+            launch_at_login: false,
+            close_to_tray: true,
+            automations_paused: false,
+        }
+    );
+
+    // A patch changes only what it names.
+    let changed: BackgroundSettings = app.invoke(
+        "set_background_settings",
+        json!({ "settings": { "close_to_tray": false } }),
+    );
+    assert!(!changed.close_to_tray && !changed.automations_paused);
+    let changed: BackgroundSettings = app.invoke(
+        "set_background_settings",
+        json!({ "settings": { "launch_at_login": true, "automations_paused": true } }),
+    );
+    assert_eq!(
+        changed,
+        BackgroundSettings {
+            launch_at_login: true,
+            close_to_tray: false,
+            automations_paused: true,
+        }
+    );
+    assert_eq!(
+        app.invoke::<BackgroundSettings>("get_background_settings", json!({})),
+        changed
+    );
+
+    // They live in a small file of their own, and a restart reads them back. Launch at login
+    // is asked from the operating system instead (here: a stand-in that forgets).
+    let data_dir = app.data_dir.clone();
+    assert!(data_dir.join("background.json").is_file());
+    drop(app);
+    let app = build_app(data_dir.clone());
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .expect("window builds");
+    let (_sender, events) = channel();
+    let app = TestApp {
+        _app: app,
+        window,
+        events,
+        data_dir,
+    };
+    let kept: BackgroundSettings = app.invoke("get_background_settings", json!({}));
+    assert!(!kept.close_to_tray && kept.automations_paused && !kept.launch_at_login);
+}
+
+#[test]
+fn triggers_follow_save_enable_disable_and_delete() {
+    let app = test_app();
+    assert!(trigger_status(&app, None).is_empty());
+
+    // Saving an enabled workflow arms its trigger.
+    app.invoke::<WorkflowSummary>(
+        "save_workflow",
+        json!({ "workflow": hourly_workflow("hourly") }),
+    );
+    let status = trigger_status(&app, None);
+    assert_eq!(status.len(), 1);
+    assert_eq!(
+        (
+            status[0].workflow_id.as_str(),
+            status[0].node_id.as_str(),
+            status[0].type_id.as_str(),
+            status[0].state
+        ),
+        ("hourly", "clock", "trigger.schedule", TriggerState::Active)
+    );
+    assert!(status[0].next_run_at.is_some(), "the next run is known");
+
+    // A disabled workflow is saved without arming anything.
+    let mut idle = hourly_workflow("idle");
+    idle.enabled = false;
+    app.invoke::<WorkflowSummary>("save_workflow", json!({ "workflow": idle }));
+    assert!(trigger_status(&app, Some("idle")).is_empty());
+    assert_eq!(trigger_status(&app, Some("hourly")).len(), 1);
+
+    // Enabling and disabling follow.
+    app.invoke::<WorkflowSummary>(
+        "set_workflow_enabled",
+        json!({ "id": "idle", "enabled": true }),
+    );
+    assert_eq!(trigger_status(&app, None).len(), 2);
+    app.invoke::<WorkflowSummary>(
+        "set_workflow_enabled",
+        json!({ "id": "hourly", "enabled": false }),
+    );
+    assert!(trigger_status(&app, Some("hourly")).is_empty());
+
+    // A trigger that cannot be armed says why instead of failing the save.
+    let mut broken = hourly_workflow("broken");
+    broken.nodes[0] = NodeInstance::new("clock", "trigger.schedule")
+        .with("mode", "cron")
+        .with("cron", "not a schedule");
+    app.invoke::<WorkflowSummary>("save_workflow", json!({ "workflow": broken.clone() }));
+    let status = trigger_status(&app, Some("broken"));
+    assert_eq!(status[0].state, TriggerState::Error);
+    assert!(status[0].message.as_deref().is_some_and(|m| !m.is_empty()));
+    // The editor learns the same from validation, before saving.
+    let issues: Vec<Value> = app.invoke("validate_workflow", json!({ "workflow": broken }));
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue["node_id"] == "clock" && issue["code"] == "invalid_config"),
+        "{issues:?}"
+    );
+
+    // Pausing shows on every trigger and is announced to the windows.
+    let (sender, announced) = channel();
+    let sender = Mutex::new(sender);
+    app._app.listen(TRIGGER_STATUS_EVENT, move |event| {
+        let parsed: TriggerStatusEvent =
+            serde_json::from_str(event.payload()).expect("status payload parses");
+        let _ = sender.lock().expect("sender lock").send(parsed);
+    });
+    app.invoke::<BackgroundSettings>(
+        "set_background_settings",
+        json!({ "settings": { "automations_paused": true } }),
+    );
+    assert_eq!(
+        trigger_status(&app, Some("idle"))[0].state,
+        TriggerState::Paused
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let event = announced.recv_timeout(left).expect("a paused status event");
+        if event.paused
+            && event
+                .triggers
+                .iter()
+                .any(|t| t.state == TriggerState::Paused)
+        {
+            break;
+        }
+    }
+    app.invoke::<BackgroundSettings>(
+        "set_background_settings",
+        json!({ "settings": { "automations_paused": false } }),
+    );
+    assert_eq!(
+        trigger_status(&app, Some("idle"))[0].state,
+        TriggerState::Active
+    );
+
+    // Deleting disarms.
+    app.invoke::<()>("delete_workflow", json!({ "id": "idle" }));
+    app.invoke::<()>("delete_workflow", json!({ "id": "broken" }));
+    assert!(trigger_status(&app, None).is_empty());
+}
+
+#[test]
+fn a_folder_trigger_runs_its_workflow_and_shows_in_history() {
+    let app = test_app();
+    let inbox = app.data_dir.join("inbox");
+    std::fs::create_dir_all(&inbox).expect("creates the watched folder");
+
+    let mut wf = Workflow::new("Inbox");
+    wf.id = "inbox".into();
+    wf.enabled = true;
+    wf.nodes = vec![
+        NodeInstance::new("watch", "trigger.file_watch")
+            .with("path", inbox.to_string_lossy().to_string())
+            .with("debounce_ms", 50),
+        NodeInstance::new("note", "util.log").with("message", "got {{ trigger.name }}"),
+    ];
+    wf.edges = vec![Edge::new("watch", "note")];
+    app.invoke::<WorkflowSummary>("save_workflow", json!({ "workflow": wf }));
+    assert_eq!(
+        trigger_status(&app, Some("inbox"))[0].state,
+        TriggerState::Active
+    );
+
+    std::fs::write(inbox.join("report.pdf"), b"pdf").expect("writes the file");
+    let events = app.events_until_finished();
+    let ExecutionEvent::ExecutionStarted {
+        trigger_kind,
+        trigger_node_id,
+        ..
+    } = &events[0]
+    else {
+        panic!("first event is the start: {:?}", events[0]);
+    };
+    assert_eq!(trigger_kind, "trigger.file_watch");
+    assert_eq!(trigger_node_id.as_deref(), Some("watch"));
+    // The payload reached the workflow as `{{ trigger.* }}`.
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            ExecutionEvent::Log { entry, .. } if entry.message == "got report.pdf"
+        )),
+        "{events:?}"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let history = loop {
+        let history: Vec<ExecutionSummary> = app.invoke(
+            "list_executions",
+            json!({ "query": { "workflow_id": "inbox" } }),
+        );
+        if history.iter().any(|run| run.ended_at.is_some()) {
+            break history;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run reaches history"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(history[0].trigger_kind, "trigger.file_watch");
+    let status = trigger_status(&app, Some("inbox"));
+    assert_eq!(status[0].fired, 1);
+    assert!(status[0].last_fired_at.is_some());
 }
