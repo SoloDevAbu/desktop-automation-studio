@@ -169,6 +169,8 @@ jobs:
     # result `success`, or `skipped` when the path filter decided it has nothing to check. Every
     # other result blocks the merge, including ones GitHub does not document: a job that never
     # got a runner arrives here as `abandoned`, not `cancelled`.
+    # The script is plain bash on purpose; `bash .github/scripts/ci-gate-test.sh` runs it against
+    # every combination that matters.
     if: always()
     needs: [changes, frontend, rust-lint, rust-test]
     runs-on: ubuntu-latest
@@ -177,32 +179,30 @@ jobs:
       - name: Check results
         env:
           RESULTS: ${{ toJSON(needs) }}
+          CHANGES: ${{ needs.changes.result }}
+          WANT_FRONTEND: ${{ needs.changes.outputs.frontend }}
+          WANT_RUST: ${{ needs.changes.outputs.rust }}
+          FRONTEND: ${{ needs.frontend.result }}
+          RUST_LINT: ${{ needs.rust-lint.result }}
+          RUST_TEST: ${{ needs.rust-test.result }}
         run: |
           echo "$RESULTS"
           fail=0
-          result() { jq -r --arg job "$1" '.[$job].result // "missing"' <<<"$RESULTS"; }
-          # check <job> <must it have run: true|false>
+          # check <job> <its result> <must it have run: anything but "false" means yes>
           check() {
-            local got
-            got=$(result "$1")
-            if [ "$2" = "true" ]; then
-              [ "$got" = "success" ] && { echo "ok    $1: success"; return; }
-              echo "::error::$1 had to run and ended '$got' (only 'success' passes)."
+            if [ "$3" != "false" ]; then
+              [ "$2" = "success" ] && { echo "ok    $1: success"; return; }
+              echo "::error::$1 had to run and ended '$2' (only 'success' passes)."
             else
-              [ "$got" = "skipped" ] && { echo "ok    $1: skipped by the path filter"; return; }
-              echo "::error::$1 was not selected by the path filter but ended '$got' (expected 'skipped')."
+              [ "$2" = "skipped" ] && { echo "ok    $1: skipped by the path filter"; return; }
+              echo "::error::$1 was not selected by the path filter but ended '$2' (expected 'skipped')."
             fi
             fail=1
           }
-          check changes true
-          if [ "$(result changes)" = "success" ]; then
-            frontend=$(jq -r '.changes.outputs.frontend' <<<"$RESULTS")
-            rust=$(jq -r '.changes.outputs.rust' <<<"$RESULTS")
-            # Anything but an explicit "false" from the filter means the job had to run.
-            [ "$frontend" = "false" ] || frontend=true
-            [ "$rust" = "false" ] || rust=true
-            check frontend "$frontend"
-            check rust-lint "$rust"
-            check rust-test "$rust"
+          check changes "$CHANGES" true
+          if [ "$CHANGES" = "success" ]; then
+            check frontend "$FRONTEND" "$WANT_FRONTEND"
+            check rust-lint "$RUST_LINT" "$WANT_RUST"
+            check rust-test "$RUST_TEST" "$WANT_RUST"
           fi
           exit "$fail"
