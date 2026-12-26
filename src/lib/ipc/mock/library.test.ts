@@ -35,7 +35,9 @@ describe('mock templates', () => {
       expect(template.description).toContain('Trigger: ');
       expect(template.category).not.toBe('');
       expect(template.workflow).toMatchObject({ id: '', enabled: false, schema_version: 1 });
-      expect(template.workflow.nodes[0]).toMatchObject({ type: 'trigger.manual', disabled: false });
+      // The first node is the trigger: manual for most, a real one for the trigger templates.
+      expect(template.workflow.nodes[0]).toMatchObject({ disabled: false });
+      expect(template.workflow.nodes[0]?.type).toMatch(/^trigger\./);
       for (const link of template.workflow.edges) {
         expect(link.id).toBe(
           `${link.source}:${link.source_port}->${link.target}:${link.target_port}`,
