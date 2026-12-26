@@ -62,7 +62,7 @@ fn history(c: &mut Criterion) {
         ..Default::default()
     };
     let searched = ExecutionQuery {
-        search: Some("backup fail".into()),
+        search: Some("backup success".into()),
         limit: Some(50),
         ..Default::default()
     };
