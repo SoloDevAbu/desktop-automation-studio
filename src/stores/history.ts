@@ -53,6 +53,8 @@ interface HistoryState {
   /** Clears the finished runs of one workflow, or of all. Resolves with how many were removed. */
   clear(workflowId: string | null): Promise<number>;
   cancel(executionId: string): Promise<void>;
+  /** Fetches the newest runs for the current filters and merges them into the loaded list. */
+  refreshNewest(): Promise<void>;
   handleEvent(event: ExecutionEvent): void;
   /** Starts following live execution events. Returns the function that stops it. */
   watch(): Unlisten;
@@ -183,13 +185,44 @@ export const useHistory = create<HistoryState>((set, get) => ({
     await ipc.cancelExecution(executionId);
   },
 
+  async refreshNewest() {
+    const { filters, status } = get();
+    if (status !== 'ready') return;
+    const request = listRequest;
+    let newest: ExecutionSummary[];
+    try {
+      newest = await ipc.listExecutions(toQuery(filters));
+    } catch {
+      return; // The list stays as it is; the next event or reload tries again.
+    }
+    if (request !== listRequest) return;
+    const items = get().items;
+    const fresh = new Map(newest.map((item) => [item.id, item]));
+    const overlaps = items.some((item) => fresh.has(item.id));
+    if (items.length > 0 && !overlaps && newest.length === PAGE_SIZE) {
+      // A whole page of runs is newer than anything shown: rows may be missing in between, so
+      // only a fresh list is correct.
+      set({ items: newest, hasMore: true });
+      return;
+    }
+    // Rows already loaded stay (updated where the backend has news), new ones join them, and
+    // the pages loaded so far and `hasMore` are left alone.
+    const known = new Set(items.map((item) => item.id));
+    const merged = [
+      ...newest.filter((item) => !known.has(item.id)),
+      ...items.map((item) => fresh.get(item.id) ?? item),
+    ];
+    merged.sort((a, b) => b.started_at - a.started_at);
+    set({ items: merged });
+  },
+
   handleEvent(event) {
     const { filters, items, selectedId, detail } = get();
     const refresh = (): void => {
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
-        void get().load();
+        void get().refreshNewest();
       }, REFRESH_DELAY_MS);
     };
 

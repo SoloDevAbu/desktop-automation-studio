@@ -47,7 +47,7 @@ fn shared_fields(meta: NodeMeta, source_label: &str) -> NodeMeta {
 
 fn tail_fields(meta: NodeMeta, suffix: &str) -> NodeMeta {
     meta.field(
-        ConfigField::path("destination", "Save as", PathMode::Any).description(&format!(
+        ConfigField::path("destination", "Save as", PathMode::Any).for_writing().description(&format!(
             "A file path, or a folder to keep the name. Empty saves next to the original{suffix}."
         )),
     )

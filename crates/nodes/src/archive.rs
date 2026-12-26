@@ -203,6 +203,7 @@ impl Node for Compress {
             )
             .field(
                 ConfigField::path("destination", "Archive file", PathMode::File)
+                    .for_writing()
                     .required()
                     .placeholder("backup.zip"),
             )

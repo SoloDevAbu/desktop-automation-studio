@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use das_core::{PathMode, ValidationIssue, Workflow, new_id};
+use das_core::{ValidationIssue, Workflow, new_id};
 use das_store::{HistoryStats, RetentionPolicy, WorkflowSummary};
 use serde::{Deserialize, Serialize};
 use tauri::{Runtime, State, Window};
@@ -187,30 +187,64 @@ pub async fn import_workflow<R: Runtime>(
     import_from_file(&state, &path).await.map(Some)
 }
 
+/// What the path dialog of a `path` config field lets the user choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PathPick {
+    /// A file that exists (an open dialog).
+    File,
+    /// A file that may not exist yet (a save dialog), for paths a node writes to.
+    NewFile,
+    /// A folder.
+    Folder,
+}
+
+/// Where a path dialog starts and which file name it proposes, from what the field holds now:
+/// the folder itself, or the folder of the file it names. Text with a template, or pointing
+/// nowhere, gives no starting folder; a save dialog still proposes the file name.
+pub fn dialog_start(current: Option<&str>, pick: PathPick) -> (Option<PathBuf>, Option<String>) {
+    let Some(current) = current
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && !text.contains("{{"))
+    else {
+        return (None, None);
+    };
+    let path = Path::new(current);
+    if path.is_dir() {
+        return (Some(path.to_owned()), None);
+    }
+    let folder = path
+        .parent()
+        .filter(|parent| parent.is_dir())
+        .map(Path::to_owned);
+    let ends_like_a_folder = current.ends_with(['/', '\\']);
+    let name = (pick == PathPick::NewFile && !ends_like_a_folder)
+        .then(|| path.file_name())
+        .flatten()
+        .map(|name| name.to_string_lossy().into_owned());
+    (folder, name)
+}
+
 /// Lets the user choose a file or folder for a `path` config field. Returns `null` when the
-/// user cancelled. `any` fields get a file dialog.
+/// user cancelled.
 #[tauri::command]
 pub async fn pick_path<R: Runtime>(
     window: Window<R>,
-    mode: PathMode,
+    pick: PathPick,
     current: Option<String>,
 ) -> Result<Option<String>, CommandError> {
     let mut dialog = window.dialog().file().set_parent(&window);
-    // Start where the field already points, when that is a real place.
-    if let Some(current) = current.filter(|text| !text.contains("{{")) {
-        let current = PathBuf::from(current);
-        let folder = if current.is_dir() {
-            Some(current.as_path())
-        } else {
-            current.parent().filter(|parent| parent.is_dir())
-        };
-        if let Some(folder) = folder {
-            dialog = dialog.set_directory(folder);
-        }
+    let (folder, name) = dialog_start(current.as_deref(), pick);
+    if let Some(folder) = folder {
+        dialog = dialog.set_directory(folder);
     }
-    let pick = match mode {
-        PathMode::Directory => Pick::Folder,
-        PathMode::File | PathMode::Any => Pick::File,
+    if let Some(name) = name {
+        dialog = dialog.set_file_name(name);
+    }
+    let pick = match pick {
+        PathPick::File => Pick::File,
+        PathPick::NewFile => Pick::Save,
+        PathPick::Folder => Pick::Folder,
     };
     Ok(ask(dialog, pick)
         .await

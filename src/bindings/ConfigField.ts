@@ -24,4 +24,4 @@ default: JsonValue, placeholder: string,
  * When set, the field is only shown (and only required) while another field has one of the
  * given values.
  */
-show_when: ShowWhen | null, } & ({ "type": "text", multiline: boolean, } | { "type": "number", min: number | null, max: number | null, integer: boolean, } | { "type": "boolean" } | { "type": "select", options: Array<SelectOption>, } | { "type": "expression" } | { "type": "json" } | { "type": "path", mode: PathMode, } | { "type": "list" } | { "type": "key_value" } | { "type": "code", language: string, });
+show_when: ShowWhen | null, } & ({ "type": "text", multiline: boolean, } | { "type": "number", min: number | null, max: number | null, integer: boolean, } | { "type": "boolean" } | { "type": "select", options: Array<SelectOption>, } | { "type": "expression" } | { "type": "json" } | { "type": "path", mode: PathMode, for_writing: boolean, } | { "type": "list" } | { "type": "key_value" } | { "type": "code", language: string, });

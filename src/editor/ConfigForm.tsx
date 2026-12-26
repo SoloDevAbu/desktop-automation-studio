@@ -4,6 +4,7 @@ import { Icon } from '../components/Icon.tsx';
 import { Switch } from '../components/Switch.tsx';
 import { effectiveValue, hasTemplate, isFieldVisible } from '../lib/config.ts';
 import { ipc, isTauri } from '../lib/ipc/index.ts';
+import { pathPicks } from '../lib/pathPicks.ts';
 import type { NodeConfig } from '../lib/config.ts';
 import { ExpressionPicker } from './ExpressionPicker.tsx';
 import type { Suggestion } from './suggestions.ts';
@@ -173,26 +174,28 @@ function TextControl({ id, field, value, commit, ...rest }: ControlProps) {
   );
   // Native file dialogs exist only in the desktop app; in a browser the path is typed.
   if (field.type !== 'path' || !isTauri()) return input;
-  const { mode } = field;
   return (
     <div className="flex items-start gap-1">
       <div className="min-w-0 flex-1">{input}</div>
-      <button
-        type="button"
-        className="btn"
-        aria-label={`Browse for ${field.label}`}
-        onClick={() => {
-          void ipc
-            .pickPath(mode, typeof value === 'string' ? value : undefined)
-            .then((path) => {
-              if (path) commit(path);
-            })
-            // A dialog that fails to open leaves the field as it was.
-            .catch(() => undefined);
-        }}
-      >
-        Browse
-      </button>
+      {pathPicks(field.mode, field.for_writing, field.label).map((option) => (
+        <button
+          key={option.pick}
+          type="button"
+          className="btn"
+          aria-label={option.label}
+          onClick={() => {
+            void ipc
+              .pickPath(option.pick, typeof value === 'string' ? value : undefined)
+              .then((path) => {
+                if (path) commit(path);
+              })
+              // A dialog that fails to open leaves the field as it was.
+              .catch(() => undefined);
+          }}
+        >
+          {option.text}
+        </button>
+      ))}
     </div>
   );
 }

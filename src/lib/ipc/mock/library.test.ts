@@ -268,7 +268,7 @@ describe('mock history filters and retention', () => {
     const backend = createMockBackend();
     expect(await backend.pickPath('file')).toBeNull();
     await expect(backend.openDataFolder()).rejects.toMatchObject({ code: 'invalid' });
-    const picking = createMockBackend({ pickPath: async (mode) => `/picked/${mode}` });
-    expect(await picking.pickPath('directory', '/tmp')).toBe('/picked/directory');
+    const picking = createMockBackend({ pickPath: async (pick) => `/picked/${pick}` });
+    expect(await picking.pickPath('folder', '/tmp')).toBe('/picked/folder');
   });
 });

@@ -46,6 +46,11 @@ describe('Workflows page: export and import', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Exported “Backup photos” to Backup photos.json',
     );
+    // The file holds whatever was typed into the steps, secrets included: the notice says so.
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'contains every step’s settings as plain text, including any passwords, tokens or keys',
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Check it before you share it.');
     expect(saved).toHaveLength(1);
     expect(JSON.parse(saved[0]!.text)).toMatchObject({ format: EXPORT_FORMAT, schema_version: 1 });
     expect(saved[0]!.text).not.toContain(original.id);

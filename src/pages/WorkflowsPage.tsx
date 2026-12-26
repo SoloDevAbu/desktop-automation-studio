@@ -26,9 +26,15 @@ function NoticeBar({ notice, onDismiss }: { notice: Notice; onDismiss: () => voi
     <div role="status" className="flex items-start gap-3 border-b border-line bg-panel px-4 py-2">
       <div className="min-w-0 flex-1">
         {notice.kind === 'exported' ? (
-          <p>
-            Exported “{notice.name}” to <span className="mono break-all">{notice.place}</span>
-          </p>
+          <>
+            <p>
+              Exported “{notice.name}” to <span className="mono break-all">{notice.place}</span>
+            </p>
+            <p className="mt-1 text-muted">
+              The file contains every step’s settings as plain text, including any passwords, tokens
+              or keys typed into them. Check it before you share it.
+            </p>
+          </>
         ) : (
           <>
             <p>

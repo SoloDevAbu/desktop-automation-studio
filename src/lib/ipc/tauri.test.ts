@@ -52,7 +52,7 @@ describe('Tauri backend', () => {
     await backend.createFromTemplate('filter-and-count', 'Mine');
     await backend.exportWorkflow('wf1');
     await backend.importWorkflow();
-    await backend.pickPath('directory', 'C:/tmp');
+    await backend.pickPath('new_file', 'C:/tmp/out.zip');
     await backend.getSettings();
     await backend.setRetention(retention);
     await backend.storageInfo();
@@ -81,7 +81,7 @@ describe('Tauri backend', () => {
       ['create_from_template', { template_id: 'filter-and-count', name: 'Mine' }],
       ['export_workflow', { id: 'wf1' }],
       ['import_workflow', undefined],
-      ['pick_path', { mode: 'directory', current: 'C:/tmp' }],
+      ['pick_path', { pick: 'new_file', current: 'C:/tmp/out.zip' }],
       ['get_settings', undefined],
       ['set_retention', { retention }],
       ['storage_info', undefined],

@@ -121,9 +121,12 @@ pub enum FieldType {
     Expression,
     /// Any JSON value.
     Json,
-    /// A filesystem path; the UI offers a picker.
+    /// A filesystem path; the UI offers a picker. `for_writing` marks a path the node writes
+    /// to, so the picker lets the user name something that does not exist yet.
     Path {
         mode: PathMode,
+        #[serde(default)]
+        for_writing: bool,
     },
     /// A list of strings.
     List,
@@ -314,7 +317,14 @@ impl ConfigField {
     }
 
     pub fn path(key: &str, label: &str, mode: PathMode) -> Self {
-        Self::of(key, label, FieldType::Path { mode })
+        Self::of(
+            key,
+            label,
+            FieldType::Path {
+                mode,
+                for_writing: false,
+            },
+        )
     }
 
     pub fn list(key: &str, label: &str) -> Self {
@@ -330,6 +340,15 @@ impl ConfigField {
             language: language.to_owned(),
         };
         Self::of(key, label, field_type)
+    }
+
+    /// Marks a path field as a place the node writes to (an output file, a destination): the
+    /// picker then accepts a name that does not exist yet. No effect on other kinds.
+    pub fn for_writing(mut self) -> Self {
+        if let FieldType::Path { for_writing, .. } = &mut self.field_type {
+            *for_writing = true;
+        }
+        self
     }
 
     pub fn required(mut self) -> Self {
@@ -399,6 +418,31 @@ mod tests {
 
         let back: ConfigField = serde_json::from_value(value).expect("deserialises");
         assert_eq!(back, field);
+    }
+
+    #[test]
+    fn a_path_field_can_be_marked_as_a_place_to_write() {
+        let source = ConfigField::path("source", "Source", PathMode::File);
+        let target = ConfigField::path("destination", "Save as", PathMode::Any).for_writing();
+        let value = serde_json::to_value(&source).expect("serialises");
+        assert_eq!(value["for_writing"], false);
+        let value = serde_json::to_value(&target).expect("serialises");
+        assert_eq!(value["mode"], "any");
+        assert_eq!(value["for_writing"], true);
+        let back: ConfigField = serde_json::from_value(value).expect("deserialises");
+        assert_eq!(back, target);
+
+        // Metadata written before the flag existed still reads, as "not for writing".
+        let mut old = serde_json::to_value(&source).expect("serialises");
+        old.as_object_mut()
+            .expect("an object")
+            .remove("for_writing");
+        let back: ConfigField = serde_json::from_value(old).expect("deserialises");
+        assert_eq!(back, source);
+
+        // The flag means nothing on other kinds of field.
+        let text = ConfigField::text("name", "Name");
+        assert_eq!(text.clone().for_writing(), text);
     }
 
     #[test]

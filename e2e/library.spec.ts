@@ -201,6 +201,9 @@ test('export a workflow and import the file as a new one', async ({ page }) => {
   const file = await download;
   expect(file.suggestedFilename()).toBe('Reminder after a delay.json');
   await expect(page.getByRole('status')).toContainText('Exported “Reminder after a delay”');
+  await expect(page.getByRole('status')).toContainText(
+    'including any passwords, tokens or keys typed into them',
+  );
 
   const text = await readFile(await file.path(), 'utf8');
   const envelope = JSON.parse(text) as {

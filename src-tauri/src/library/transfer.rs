@@ -86,6 +86,9 @@ impl fmt::Display for ImportError {
 impl std::error::Error for ImportError {}
 
 /// The text of the export file for `workflow`.
+///
+/// Nothing is redacted: every node's config is written as it is, including any secret the user
+/// typed into a step. The UI warns about this after an export.
 pub fn export(workflow: &Workflow) -> String {
     let envelope = Envelope {
         format: FORMAT,

@@ -44,6 +44,7 @@ fn export_all(dir: &Path) {
         // Library and settings.
         crate::library::templates::Template,
         crate::library::commands::ImportResult,
+        crate::library::commands::PathPick,
         crate::library::commands::AppSettings,
         crate::library::commands::StorageInfo,
     );

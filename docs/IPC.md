@@ -79,7 +79,7 @@ Rust. They resolve with `null` when the user cancels the dialog.
 |---|---|---|---|
 | `export_workflow` | `id: string` | `string \| null` | Asks where to save, writes the [workflow file](#workflow-files) and returns its path. |
 | `import_workflow` | — | `ImportResult \| null` | Asks for a file and stores it as a new, disabled workflow with a new id. `invalid` with a readable message if the file is not a workflow file, was exported by a newer version, or is malformed. |
-| `pick_path` | `mode: PathMode`, `current?: string` | `string \| null` | A file dialog (`file`, `any`) or folder dialog (`directory`), starting near `current`. Used by the Browse button of `path` config fields. |
+| `pick_path` | `pick: PathPick`, `current?: string` | `string \| null` | A dialog for a `path` config field, starting near `current`: `file` opens an existing file, `new_file` is a save dialog (the file need not exist; nothing is written), `folder` picks a folder. The UI chooses from the field: `directory` → `folder`; `file` → `file`, or `new_file` when the field is `for_writing`; `any` → two buttons, a file (`file` / `new_file`) and a folder. |
 
 `ImportResult.missing_node_types` lists node types the file uses that this build does not have.
 Such a workflow is still imported, as a draft: it opens in the editor but `validation` refuses to
@@ -100,6 +100,11 @@ No workflow id, enabled state, timestamps or history are written. Import also ac
 workflow document (an object with `name` and `nodes`), ignores an `id` or `enabled` in it, and
 rejects files over 8 MiB, a different `format`, and a `schema_version` above the one this build
 writes.
+
+**The file is not redacted.** It holds every node's `config` as plain text: HTTP headers and
+bodies, environment values, script text, paths. Anything secret typed into a step (a token, a
+password, an API key) is in the file. The UI says so after every export; any other caller of
+`export_workflow` must tell the user too.
 
 ### Settings and storage
 
@@ -188,13 +193,14 @@ The generated types, by purpose:
   `Workflow.schema_version` is the format version; leave it as loaded.
 - **Node schema**: `NodeMeta`, `PortMeta`, `ConfigField` (a union on `type`: `text`, `number`,
   `boolean`, `select`, `expression`, `json`, `path`, `list`, `key_value`, `code`), `SelectOption`,
-  `ShowWhen`, `OutputField`, `NodeCategory`, `NodeBehavior`, `PathMode`.
+  `ShowWhen`, `OutputField`, `NodeCategory`, `NodeBehavior`, `PathMode`. A `path` field also has
+  `for_writing`: true when the node writes to that path.
 - **Validation**: `ValidationIssue`, `IssueCode`.
 - **Execution**: `ExecutionEvent`, `NodeRun`, `NodeStatus`, `ExecutionStatus`, `LogEntry`,
   `LogLevel`, `TriggerInfo`, `RunningExecution`.
 - **History**: `ExecutionSummary`, `ExecutionDetail`, `ExecutionQuery`, `WorkflowSummary`,
   `SearchResults`.
-- **Library and settings**: `Template`, `ImportResult`, `AppSettings`, `RetentionPolicy`,
+- **Library and settings**: `Template`, `ImportResult`, `PathPick`, `AppSettings`, `RetentionPolicy`,
   `StorageInfo`, `HistoryStats`.
 - **Shell**: `AppInfo`, `CommandError`, `ErrorCode`.
 

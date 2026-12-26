@@ -98,7 +98,7 @@ port `out`. Builder methods refine it.
 | `ConfigField::number(key, label)` | number; narrow with `.integer()` and `.range(min, max)` | number input |
 | `ConfigField::boolean(key, label)` | boolean | switch |
 | `ConfigField::select(key, label, &[(value, label)])` | one of the option values | dropdown |
-| `ConfigField::path(key, label, PathMode::File \| Directory \| Any)` | string | input with a file or folder picker |
+| `ConfigField::path(key, label, PathMode::File \| Directory \| Any)` | string | input with a file or folder picker. Add `.for_writing()` when the node writes to the path (an output file, a destination): the picker then lets the user name a file that does not exist yet instead of only choosing existing ones. |
 | `ConfigField::list(key, label)` | array of strings | list editor |
 | `ConfigField::key_value(key, label)` | object of string → string | pairs editor |
 | `ConfigField::code(key, label, language)` | string | code editor |

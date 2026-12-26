@@ -8,7 +8,7 @@ import type {
   ImportResult,
   JsonValue,
   NodeMeta,
-  PathMode,
+  PathPick,
   RetentionPolicy,
   RunningExecution,
   SearchResults,
@@ -63,8 +63,11 @@ export interface Backend {
    * with `null` if cancelled; rejects with `invalid` when the file cannot be read.
    */
   importWorkflow(): Promise<ImportResult | null>;
-  /** A native file or folder dialog for a `path` field. `null` if cancelled or unavailable. */
-  pickPath(mode: PathMode, current?: string): Promise<string | null>;
+  /**
+   * A native dialog for a `path` field: an existing file, a file to write (it need not exist) or
+   * a folder. `null` if cancelled or unavailable.
+   */
+  pickPath(pick: PathPick, current?: string): Promise<string | null>;
 
   getSettings(): Promise<AppSettings>;
   /** Stores the history retention policy and applies it. Resolves with how many runs it deleted. */

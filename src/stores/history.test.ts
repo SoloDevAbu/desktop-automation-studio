@@ -185,7 +185,7 @@ describe('live updates', () => {
     stop();
   });
 
-  it('reloads when only the backend can tell whether a finished run matches', async () => {
+  it('asks the backend when only it can tell whether a finished run matches', async () => {
     vi.useFakeTimers();
     try {
       const bad = await seedWorkflow(backend, 'Bad', { fail: true });
@@ -202,6 +202,163 @@ describe('live updates', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps the pages already loaded when a run arrives under a search or date filter', async () => {
+    vi.useFakeTimers();
+    try {
+      const summary = (index: number): ExecutionSummary => ({
+        id: `e${index}`,
+        workflow_id: 'wf',
+        workflow_name: 'Every minute',
+        trigger_kind: 'manual',
+        trigger_node_id: null,
+        status: 'success',
+        started_at: 1_000_000 - index,
+        ended_at: 1_000_001 - index,
+        duration_ms: 1,
+        error: null,
+      });
+      // 2.5 pages of matching runs; index 0 is the newest.
+      let all = Array.from({ length: PAGE_SIZE * 2 + 50 }, (_, index) => summary(index));
+      const listExecutions = vi.fn(async (query: ExecutionQuery = {}) => {
+        const start = query.before ? all.findIndex((item) => item.id === query.before) + 1 : 0;
+        return all.slice(start, start + (query.limit ?? 50));
+      });
+      setBackend({ ...backend, listExecutions });
+
+      for (const patch of [{ search: 'minute' }, { search: '', from: '2020-01-01' }]) {
+        all = all.filter((item) => item.id !== 'new' && item.id !== 'newer');
+        listExecutions.mockClear();
+        await state().load({ ...NO_FILTERS, ...patch });
+        await state().loadMore();
+        expect(state().items).toHaveLength(PAGE_SIZE * 2);
+        expect(state().hasMore).toBe(true);
+        const loaded = ids();
+
+        // A run starts and one that was never listed finishes; both match the filter.
+        all = [
+          { ...summary(-2), id: 'newer', status: 'running', ended_at: null, duration_ms: null },
+          { ...summary(-1), id: 'new' },
+          // The backend has news about a row that is already shown, too.
+          { ...all[0]!, error: 'updated' },
+          ...all.slice(1),
+        ];
+        state().handleEvent({
+          type: 'execution_started',
+          execution_id: 'newer',
+          workflow_id: 'wf',
+          workflow_name: 'Every minute',
+          trigger_kind: 'manual',
+          trigger_node_id: null,
+          started_at: 1_000_002,
+        });
+        state().handleEvent({
+          type: 'execution_finished',
+          execution_id: 'new',
+          workflow_id: 'wf',
+          status: 'success',
+          ended_at: 1_000_002,
+          duration_ms: 1,
+          error: null,
+        });
+        expect(ids()).toEqual(loaded); // nothing happens before the debounce
+        await vi.advanceTimersByTimeAsync(400);
+
+        // Both pages are still there, with the new runs on top and the changed row updated.
+        expect(ids()).toEqual(['newer', 'new', ...loaded]);
+        expect(state().items[2]).toMatchObject({ id: 'e0', error: 'updated' });
+        expect(state().hasMore).toBe(true);
+        // One query for the first page only: the two events were answered together.
+        expect(listExecutions).toHaveBeenCalledTimes(3);
+        expect(listExecutions.mock.calls[2]![0]).not.toHaveProperty('before');
+
+        // Paging continues from the same last row.
+        await state().loadMore();
+        expect(listExecutions.mock.calls[3]![0]).toMatchObject({ before: `e${PAGE_SIZE * 2 - 1}` });
+        expect(state().items).toHaveLength(PAGE_SIZE * 2 + 50 + 2);
+        expect(state().hasMore).toBe(false);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps loaded pages under a status filter when a run joins it', async () => {
+    vi.useFakeTimers();
+    try {
+      const summary = (index: number): ExecutionSummary => ({
+        id: `f${index}`,
+        workflow_id: 'wf',
+        workflow_name: 'Flaky',
+        trigger_kind: 'manual',
+        trigger_node_id: null,
+        status: 'failed',
+        started_at: 1_000_000 - index,
+        ended_at: 1_000_001 - index,
+        duration_ms: 1,
+        error: 'boom',
+      });
+      let all = Array.from({ length: PAGE_SIZE * 2 + 1 }, (_, index) => summary(index));
+      setBackend({
+        ...backend,
+        listExecutions: async (query: ExecutionQuery = {}) => {
+          const start = query.before ? all.findIndex((item) => item.id === query.before) + 1 : 0;
+          return all.slice(start, start + (query.limit ?? 50));
+        },
+      });
+      await state().load({ status: 'failed' });
+      await state().loadMore();
+      const loaded = ids();
+      expect(loaded).toHaveLength(PAGE_SIZE * 2);
+
+      all = [{ ...summary(-1), id: 'late' }, ...all];
+      state().handleEvent({
+        type: 'execution_finished',
+        execution_id: 'late',
+        workflow_id: 'wf',
+        status: 'failed',
+        ended_at: 1_000_002,
+        duration_ms: 1,
+        error: 'boom',
+      });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(ids()).toEqual(['late', ...loaded]);
+      expect(state().hasMore).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts the list afresh when a whole page of runs arrived while it was not watched', async () => {
+    const summary = (index: number): ExecutionSummary => ({
+      id: `g${index}`,
+      workflow_id: 'wf',
+      workflow_name: 'Busy',
+      trigger_kind: 'manual',
+      trigger_node_id: null,
+      status: 'success',
+      started_at: 1_000_000 - index,
+      ended_at: 1_000_001 - index,
+      duration_ms: 1,
+      error: null,
+    });
+    let all = Array.from({ length: 10 }, (_, index) => summary(index));
+    setBackend({
+      ...backend,
+      listExecutions: async (query: ExecutionQuery = {}) => all.slice(0, query.limit ?? 50),
+    });
+    await state().load({ search: 'busy' });
+    expect(state().items).toHaveLength(10);
+
+    // More new runs than a page holds: merging could leave a hole between the pages.
+    all = [
+      ...Array.from({ length: PAGE_SIZE + 5 }, (_, index) => summary(-1 - index)).reverse(),
+      ...all,
+    ];
+    await state().refreshNewest();
+    expect(ids()).toEqual(all.slice(0, PAGE_SIZE).map((item) => item.id));
+    expect(state().hasMore).toBe(true);
   });
 });
 

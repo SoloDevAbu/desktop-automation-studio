@@ -46,7 +46,7 @@ export function createTauriBackend(): Backend {
       call('create_from_template', { template_id: templateId, name }),
     exportWorkflow: (id) => call('export_workflow', { id }),
     importWorkflow: () => call('import_workflow'),
-    pickPath: (mode, current) => call('pick_path', { mode, current }),
+    pickPath: (pick, current) => call('pick_path', { pick, current }),
 
     getSettings: () => call('get_settings'),
     setRetention: (retention) => call('set_retention', { retention }),

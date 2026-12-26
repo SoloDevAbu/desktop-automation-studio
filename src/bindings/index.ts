@@ -24,6 +24,7 @@ export type { NodeRun } from './NodeRun';
 export type { NodeStatus } from './NodeStatus';
 export type { OutputField } from './OutputField';
 export type { PathMode } from './PathMode';
+export type { PathPick } from './PathPick';
 export type { PortMeta } from './PortMeta';
 export type { Position } from './Position';
 export type { RetentionPolicy } from './RetentionPolicy';

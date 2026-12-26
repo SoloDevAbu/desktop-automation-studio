@@ -12,7 +12,9 @@ use das_store::{DATABASE_FILE, ExecutionSummary, RetentionPolicy, WorkflowSummar
 use serde_json::{Value, json};
 use tauri::Manager;
 
-use super::commands::{AppSettings, StorageInfo, export_to_file, import_from_file};
+use super::commands::{
+    AppSettings, PathPick, StorageInfo, dialog_start, export_to_file, import_from_file,
+};
 use super::templates::{self, TEMPLATES, Template};
 use super::transfer::{self, FORMAT, ImportError, MAX_IMPORT_BYTES};
 use crate::error::ErrorCode;
@@ -294,6 +296,132 @@ fn the_file_templates_work_on_a_real_folder() {
     write("Pictures/readme.txt", "no images here");
     let logs = run_template_in(&app, "resize-images", &root);
     assert_eq!(logs.last().map(String::as_str), Some("Resized 0 images"));
+}
+
+// --- path dialogs -------------------------------------------------------------------------------
+
+#[test]
+fn fields_a_node_writes_to_are_marked_so_the_picker_can_name_new_files() {
+    use das_core::{FieldType, PathMode};
+    let registry = build_registry();
+    let path_field = |type_id: &str, key: &str| {
+        let meta = registry
+            .meta(type_id)
+            .unwrap_or_else(|| panic!("{type_id} is registered"));
+        let field = meta
+            .config
+            .iter()
+            .find(|field| field.key == key)
+            .unwrap_or_else(|| panic!("{type_id} has a {key} field"));
+        match field.field_type {
+            FieldType::Path { mode, for_writing } => (mode, for_writing),
+            ref other => panic!("{type_id}.{key} is not a path field: {other:?}"),
+        }
+    };
+    // Output files and destinations: the file need not exist, and a destination may be a folder.
+    assert_eq!(
+        path_field("files.write_text", "path"),
+        (PathMode::File, true)
+    );
+    assert_eq!(
+        path_field("archive.compress", "destination"),
+        (PathMode::File, true)
+    );
+    for type_id in [
+        "files.copy",
+        "files.move",
+        "image.resize",
+        "image.convert",
+        "media.convert",
+    ] {
+        assert_eq!(
+            path_field(type_id, "destination"),
+            (PathMode::Any, true),
+            "{type_id}"
+        );
+    }
+    // Things that are read must exist, so they keep the open dialogs.
+    assert_eq!(path_field("files.copy", "source"), (PathMode::Any, false));
+    assert_eq!(path_field("files.delete", "path"), (PathMode::Any, false));
+    assert_eq!(
+        path_field("files.read_text", "path"),
+        (PathMode::File, false)
+    );
+    assert_eq!(
+        path_field("archive.extract", "archive"),
+        (PathMode::File, false)
+    );
+    assert_eq!(
+        path_field("files.list", "folder"),
+        (PathMode::Directory, false)
+    );
+
+    // Every destination that can be a file is marked, whichever node it belongs to.
+    for meta in registry.metadata() {
+        for field in &meta.config {
+            if let FieldType::Path { mode, for_writing } = field.field_type
+                && field.key == "destination"
+                && mode != PathMode::Directory
+            {
+                assert!(for_writing, "{}.destination is written to", meta.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_path_dialog_starts_where_the_field_points() {
+    let app = test_app();
+    let folder = app.data_dir.join("picker");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let file = folder.join("report.txt");
+    std::fs::write(&file, "x").expect("file");
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+
+    // A folder opens itself; a file opens its folder.
+    for pick in [PathPick::File, PathPick::NewFile, PathPick::Folder] {
+        assert_eq!(
+            dialog_start(Some(&text(&folder)), pick),
+            (Some(folder.clone()), None)
+        );
+    }
+    for pick in [PathPick::File, PathPick::Folder] {
+        assert_eq!(
+            dialog_start(Some(&text(&file)), pick),
+            (Some(folder.clone()), None)
+        );
+    }
+
+    // A save dialog proposes the file name, also for a file that does not exist yet.
+    let new_file = folder.join("backup.zip");
+    assert_eq!(
+        dialog_start(Some(&text(&new_file)), PathPick::NewFile),
+        (Some(folder.clone()), Some("backup.zip".to_owned()))
+    );
+    assert_eq!(
+        dialog_start(Some("/no/such/place/backup.zip"), PathPick::NewFile),
+        (None, Some("backup.zip".to_owned()))
+    );
+    // A path ending in a slash names a folder to put things in, not a file.
+    assert_eq!(
+        dialog_start(Some("/no/such/Backups/"), PathPick::NewFile),
+        (None, None)
+    );
+
+    // Nothing useful to start from.
+    for current in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("{{ input.path }}"),
+        Some("/x/{{ item.name }}"),
+    ] {
+        assert_eq!(
+            dialog_start(current, PathPick::NewFile),
+            (None, None),
+            "{current:?}"
+        );
+    }
 }
 
 // --- file format --------------------------------------------------------------------------------

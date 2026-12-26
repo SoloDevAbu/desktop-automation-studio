@@ -9,7 +9,7 @@ import type {
   NodeMeta,
   NodeRun,
   NodeStatus,
-  PathMode,
+  PathPick,
   RetentionPolicy,
   Template,
   ValidationIssue,
@@ -49,7 +49,7 @@ export interface MockOptions {
   /** Saving and opening files. Defaults to a download and a file input. */
   files?: FileAccess;
   /** Stands in for the native path dialog, which a browser does not have. */
-  pickPath?: (mode: PathMode, current?: string) => Promise<string | null>;
+  pickPath?: (pick: PathPick, current?: string) => Promise<string | null>;
 }
 
 const STORAGE_KEY = 'das.mock.workflows.v1';
@@ -850,7 +850,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
         issues,
       };
     },
-    pickPath: async (mode, current) => options.pickPath?.(mode, current) ?? null,
+    pickPath: async (pick, current) => options.pickPath?.(pick, current) ?? null,
 
     getSettings: async () => ({ retention: { ...retention } }),
     setRetention: async (next) => {
