@@ -213,6 +213,10 @@ registry.register(TriggerNode::new(
 ));
 ```
 
+The trigger types that exist, their settings and payloads are listed in
+[TRIGGERS.md](TRIGGERS.md); they live in `crates/triggers`, next to the manager that detects
+their events.
+
 On a manual run (`TriggerInfo::manual`) the workflow starts from its `trigger.manual` nodes, or,
 if it has none, from every trigger node, with the payload the caller passed.
 

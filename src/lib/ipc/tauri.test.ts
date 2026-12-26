@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ExecutionEvent, Workflow } from '../../bindings/index.ts';
+import type { ExecutionEvent, TriggerStatusEvent, Workflow } from '../../bindings/index.ts';
 import { IpcError } from './errors.ts';
 import { createTauriBackend } from './tauri.ts';
 
@@ -57,6 +57,10 @@ describe('Tauri backend', () => {
     await backend.setRetention(retention);
     await backend.storageInfo();
     await backend.openDataFolder();
+    await backend.getBackgroundSettings();
+    await backend.setBackgroundSettings({ close_to_tray: false });
+    await backend.listTriggerStatus();
+    await backend.listTriggerStatus('wf1');
 
     expect(invoke.mock.calls).toEqual([
       ['list_node_types', undefined],
@@ -86,6 +90,10 @@ describe('Tauri backend', () => {
       ['set_retention', { retention }],
       ['storage_info', undefined],
       ['open_data_folder', undefined],
+      ['get_background_settings', undefined],
+      ['set_background_settings', { settings: { close_to_tray: false } }],
+      ['list_trigger_status', { workflow_id: undefined }],
+      ['list_trigger_status', { workflow_id: 'wf1' }],
     ]);
   });
 
@@ -137,5 +145,19 @@ describe('Tauri backend', () => {
     expect(handler).toHaveBeenCalledWith(event);
     stop();
     expect(unlisten).toHaveBeenCalled();
+  });
+
+  it('subscribes to the trigger-status event and unwraps the payload', async () => {
+    listen.mockResolvedValue(vi.fn());
+    const handler = vi.fn();
+
+    await backend.onTriggerStatus(handler);
+
+    expect(listen).toHaveBeenCalledWith('trigger-status', expect.any(Function));
+    const event: TriggerStatusEvent = { paused: true, triggers: [] };
+    (listen.mock.calls[0]![1] as (event: { payload: TriggerStatusEvent }) => void)({
+      payload: event,
+    });
+    expect(handler).toHaveBeenCalledWith(event);
   });
 });

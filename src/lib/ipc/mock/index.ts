@@ -1,4 +1,5 @@
 import type {
+  BackgroundSettings,
   ExecutionDetail,
   ExecutionEvent,
   ExecutionStatus,
@@ -12,13 +13,14 @@ import type {
   PathPick,
   RetentionPolicy,
   Template,
+  TriggerStatus,
   ValidationIssue,
   Workflow,
   WorkflowSummary,
 } from '../../../bindings/index.ts';
 import { effectiveValue, isFieldVisible, isMissing } from '../../config.ts';
 import { downstreamNodeIds, topologicalOrder } from '../../graph.ts';
-import type { Backend, ExecutionEventHandler } from '../backend.ts';
+import type { Backend, ExecutionEventHandler, TriggerStatusHandler } from '../backend.ts';
 import { IpcError } from '../errors.ts';
 import { evaluate, renderDeep, syntaxError } from './expr.ts';
 import {
@@ -107,6 +109,43 @@ export function createMockBackend(options: MockOptions = {}): Backend {
   const history: ExecutionDetail[] = [];
   const running = new Map<string, Run>();
   const listeners = new Set<ExecutionEventHandler>();
+  const statusListeners = new Set<TriggerStatusHandler>();
+  const background: BackgroundSettings = {
+    launch_at_login: false,
+    close_to_tray: true,
+    automations_paused: false,
+  };
+
+  /** One entry per trigger node of the enabled workflows. The mock arms them but never fires. */
+  function triggerStatus(): TriggerStatus[] {
+    const result: TriggerStatus[] = [];
+    const ids = [...workflows.keys()].sort();
+    for (const id of ids) {
+      const { workflow } = workflows.get(id)!;
+      if (!workflow.enabled) continue;
+      for (const node of workflow.nodes) {
+        if (node.disabled || node.type === 'trigger.manual') continue;
+        if (metaById.get(node.type)?.behavior !== 'trigger') continue;
+        result.push({
+          workflow_id: id,
+          node_id: node.id,
+          type_id: node.type,
+          state: background.automations_paused ? 'paused' : 'active',
+          message: null,
+          next_run_at: null,
+          last_fired_at: null,
+          fired: 0,
+          skipped: 0,
+        });
+      }
+    }
+    return result;
+  }
+
+  function emitStatus(): void {
+    const event = { paused: background.automations_paused, triggers: triggerStatus() };
+    for (const listener of [...statusListeners]) listener(clone(event));
+  }
   let counter = 0;
   let retention = DEFAULT_RETENTION;
 
@@ -671,6 +710,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
       };
       workflows.set(workflow.id, entry);
       persist();
+      emitStatus();
       return summary(entry);
     },
     duplicateWorkflow: async (id) => {
@@ -699,11 +739,13 @@ export function createMockBackend(options: MockOptions = {}): Backend {
         if (history[i]!.execution.workflow_id === id) history.splice(i, 1);
       }
       persist();
+      emitStatus();
     },
     setWorkflowEnabled: async (id, enabled) => {
       const entry = stored(id);
       entry.workflow.enabled = enabled;
       persist();
+      emitStatus();
       return summary(entry);
     },
     validateWorkflow: async (workflow) => validate(workflow),
@@ -882,11 +924,25 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     openDataFolder: async () => {
       throw new IpcError('invalid', 'the data folder can only be opened in the desktop app');
     },
+    getBackgroundSettings: async () => ({ ...background }),
+    setBackgroundSettings: async (patch) => {
+      Object.assign(background, clone(patch));
+      emitStatus();
+      return { ...background };
+    },
+    listTriggerStatus: async (workflowId) =>
+      triggerStatus().filter((status) => !workflowId || status.workflow_id === workflowId),
 
     onExecutionEvent: async (handler) => {
       listeners.add(handler);
       return () => {
         listeners.delete(handler);
+      };
+    },
+    onTriggerStatus: async (handler) => {
+      statusListeners.add(handler);
+      return () => {
+        statusListeners.delete(handler);
       };
     },
   };

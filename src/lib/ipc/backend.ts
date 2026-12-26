@@ -1,6 +1,8 @@
 import type {
   AppInfo,
   AppSettings,
+  BackgroundSettings,
+  BackgroundSettingsPatch,
   ExecutionDetail,
   ExecutionEvent,
   ExecutionQuery,
@@ -14,6 +16,8 @@ import type {
   SearchResults,
   StorageInfo,
   Template,
+  TriggerStatus,
+  TriggerStatusEvent,
   ValidationIssue,
   Workflow,
   WorkflowSummary,
@@ -21,10 +25,11 @@ import type {
 
 export type Unlisten = () => void;
 export type ExecutionEventHandler = (event: ExecutionEvent) => void;
+export type TriggerStatusHandler = (event: TriggerStatusEvent) => void;
 
 /**
  * Everything the UI can ask of the Rust side: one method per command in `docs/IPC.md` plus the
- * `execution-event` subscription. Implemented by the Tauri bridge and by the in-memory mock.
+ * `execution-event` and `trigger-status` subscriptions. Implemented by the Tauri bridge and by the in-memory mock.
  *
  * Every method rejects with an {@link import('./errors.ts').IpcError}.
  */
@@ -74,7 +79,15 @@ export interface Backend {
   setRetention(retention: RetentionPolicy): Promise<number>;
   storageInfo(): Promise<StorageInfo>;
   openDataFolder(): Promise<void>;
+  /** Launch at login, close to tray and whether all automations are paused. */
+  getBackgroundSettings(): Promise<BackgroundSettings>;
+  /** Changes the given settings and resolves with all of them. */
+  setBackgroundSettings(settings: BackgroundSettingsPatch): Promise<BackgroundSettings>;
+  /** The state of every trigger of every enabled workflow, or of one workflow. */
+  listTriggerStatus(workflowId?: string): Promise<TriggerStatus[]>;
 
   /** Subscribes to live execution progress. Call the returned function to unsubscribe. */
   onExecutionEvent(handler: ExecutionEventHandler): Promise<Unlisten>;
+  /** Subscribes to trigger state changes; every event carries the complete list. */
+  onTriggerStatus(handler: TriggerStatusHandler): Promise<Unlisten>;
 }

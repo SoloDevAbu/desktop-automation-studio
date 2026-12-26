@@ -561,7 +561,7 @@ fn background_settings_are_served_changed_and_kept() {
         .expect("window builds");
     let (_sender, events) = channel();
     let app = TestApp {
-        _app: app,
+        app,
         window,
         events,
         data_dir,
@@ -633,7 +633,7 @@ fn triggers_follow_save_enable_disable_and_delete() {
     // Pausing shows on every trigger and is announced to the windows.
     let (sender, announced) = channel();
     let sender = Mutex::new(sender);
-    app._app.listen(TRIGGER_STATUS_EVENT, move |event| {
+    app.app.listen(TRIGGER_STATUS_EVENT, move |event| {
         let parsed: TriggerStatusEvent =
             serde_json::from_str(event.payload()).expect("status payload parses");
         let _ = sender.lock().expect("sender lock").send(parsed);

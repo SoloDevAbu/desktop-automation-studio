@@ -6,6 +6,7 @@ import type {
   PortMeta,
 } from '../../../bindings/index.ts';
 import { display } from './expr.ts';
+import { MOCK_TRIGGER_TYPES } from './triggerTypes.ts';
 
 type FieldBase = Pick<ConfigField, 'key' | 'label'> &
   Partial<Pick<ConfigField, 'description' | 'required' | 'default' | 'placeholder' | 'show_when'>>;
@@ -43,10 +44,11 @@ const passthrough = [
 
 /**
  * Node types served by the mock backend. The first seven mirror the engine's built-ins exactly
- * (`crates/core/src/builtin.rs`); the rest are stand-ins for the action nodes of later phases so
+ * (`crates/core/src/builtin.rs`) and the triggers mirror `das-triggers`; the rest are stand-ins for the action nodes of later phases so
  * that every field type and category can be exercised in a browser.
  */
 export const MOCK_NODE_TYPES: NodeMeta[] = [
+  ...MOCK_TRIGGER_TYPES,
   meta({
     id: 'trigger.manual',
     name: 'Manual trigger',

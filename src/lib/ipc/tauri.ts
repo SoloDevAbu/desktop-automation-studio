@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { EXECUTION_EVENT } from '../../bindings/index.ts';
-import type { ExecutionEvent } from '../../bindings/index.ts';
+import { EXECUTION_EVENT, TRIGGER_STATUS_EVENT } from '../../bindings/index.ts';
+import type { ExecutionEvent, TriggerStatusEvent } from '../../bindings/index.ts';
 import type { Backend } from './backend.ts';
 import { toIpcError } from './errors.ts';
 
@@ -17,7 +17,7 @@ async function callVoid(command: string, args?: Record<string, unknown>): Promis
   await call<null>(command, args);
 }
 
-/** The real backend: Tauri commands and the `execution-event` event (see `docs/IPC.md`). */
+/** The real backend: Tauri commands and events (see `docs/IPC.md`). */
 export function createTauriBackend(): Backend {
   return {
     listNodeTypes: () => call('list_node_types'),
@@ -52,8 +52,13 @@ export function createTauriBackend(): Backend {
     setRetention: (retention) => call('set_retention', { retention }),
     storageInfo: () => call('storage_info'),
     openDataFolder: () => callVoid('open_data_folder'),
+    getBackgroundSettings: () => call('get_background_settings'),
+    setBackgroundSettings: (settings) => call('set_background_settings', { settings }),
+    listTriggerStatus: (workflowId) => call('list_trigger_status', { workflow_id: workflowId }),
 
     onExecutionEvent: (handler) =>
       listen<ExecutionEvent>(EXECUTION_EVENT, (event) => handler(event.payload)),
+    onTriggerStatus: (handler) =>
+      listen<TriggerStatusEvent>(TRIGGER_STATUS_EVENT, (event) => handler(event.payload)),
   };
 }
