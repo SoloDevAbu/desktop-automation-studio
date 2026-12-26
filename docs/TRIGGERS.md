@@ -41,6 +41,10 @@ Payload:
 
 Only files fire, not folders.
 
+On macOS the system repeats a file's earlier events with its later ones, so a file that was
+created a moment ago and is then modified can be reported as `created` once more, and a file
+that exists for less than the quiet time can be reported as `removed` without a `created`.
+
 ### `trigger.schedule` — Schedule
 
 | Setting | Default | Meaning |

@@ -286,12 +286,6 @@ fn the_name_pattern_and_the_chosen_changes_filter_file_events() {
     let fx = fixture();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("old.jpg"), b"x").unwrap();
-    // macOS reports what happened to a path shortly before the watch started together with
-    // what happens next, so this file's creation would merge with its removal below and look
-    // like a file that came and went. Let the creation age out first.
-    if cfg!(target_os = "macos") {
-        std::thread::sleep(Duration::from_secs(3));
-    }
     let node = watch_node(dir.path())
         .with("pattern", "*.jpg;*.png")
         .with("on_removed", true)

@@ -40,6 +40,8 @@ use serde_json::{Value, json};
 use crate::TriggerKey;
 use crate::pattern::NamePattern;
 
+/// Whether the OS repeats a file's creation with its later events (FSEvents does).
+const STALE_CREATES: bool = cfg!(target_os = "macos");
 /// Shortest wait before a rename's old name is reported as removed, so the new name can arrive.
 const RENAME_PAIRING: Duration = Duration::from_millis(200);
 /// How long after the old name the new name of a rename may arrive.
@@ -103,6 +105,15 @@ pub struct Raw {
 /// path exists.
 pub fn translate(event: &notify::Event) -> Vec<Raw> {
     let kind = match event.kind {
+        // macOS remembers what happened to a file and repeats it with later changes: a file
+        // that is deleted is reported as created (again) and removed. A creation of something
+        // that is not there is that echo, and taking it at its word would turn the removal
+        // into "appeared and vanished: nothing happened".
+        EventKind::Create(_)
+            if STALE_CREATES && event.paths.first().is_some_and(|path| !path.exists()) =>
+        {
+            return Vec::new();
+        }
         EventKind::Create(_) => RawKind::Create,
         EventKind::Remove(_) => RawKind::Remove,
         EventKind::Modify(ModifyKind::Name(RenameMode::From)) => RawKind::RenameFrom,
@@ -944,9 +955,14 @@ mod tests {
         let event = |kind: EventKind| notify::Event::new(kind).add_path(PathBuf::from("/in/a"));
         let kind_of = |kind: EventKind| translate(&event(kind)).first().map(|raw| raw.kind);
 
+        // The path does not exist: on macOS that is the echo of an old creation.
         assert_eq!(
             kind_of(EventKind::Create(CreateKind::File)),
-            Some(RawKind::Create)
+            if STALE_CREATES {
+                None
+            } else {
+                Some(RawKind::Create)
+            }
         );
         assert_eq!(
             kind_of(EventKind::Remove(RemoveKind::Any)),
