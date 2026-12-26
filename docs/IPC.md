@@ -114,13 +114,14 @@ password, an API key) is in the file. The UI says so after every export; any oth
 
 | Command | Arguments | Returns | Notes |
 |---|---|---|---|
-| `get_settings` | — | `AppSettings` | The stored settings; currently the history `retention`. |
+| `get_settings` | — | `AppSettings` | The stored settings: the history `retention` and the `background` settings (change those with `set_background_settings`). |
 | `set_retention` | `retention: RetentionPolicy` | `number` | Stores the policy, applies it at once and returns how many executions that removed. Each limit is a whole number ≥ 1 or `null` for "no limit"; `invalid` otherwise. |
 | `storage_info` | — | `StorageInfo` | The data folder, the database file, and history totals (`HistoryStats`: count, oldest start, database size). |
 | `open_data_folder` | — | `null` | Opens the data folder in the system file manager. |
 
 Settings live in the `settings` table of the database (one JSON value per key; the retention is
-`history.retention`). An unreadable value falls back to the default.
+`history.retention`, close to tray and the pause are `background`; launch at login is asked from
+the operating system). An unreadable value falls back to the default.
 ### Background
 
 See [TRIGGERS.md](TRIGGERS.md) for what triggers do.

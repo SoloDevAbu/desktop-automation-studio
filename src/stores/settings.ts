@@ -1,16 +1,25 @@
 import { create } from 'zustand';
-import type { AppInfo, RetentionPolicy, StorageInfo } from '../bindings/index.ts';
+import type {
+  AppInfo,
+  BackgroundSettings,
+  BackgroundSettingsPatch,
+  RetentionPolicy,
+  StorageInfo,
+} from '../bindings/index.ts';
 import { errorMessage, ipc } from '../lib/ipc/index.ts';
 
 interface SettingsState {
   status: 'idle' | 'loading' | 'ready' | 'error';
   error: string | null;
   retention: RetentionPolicy | null;
+  background: BackgroundSettings | null;
   storage: StorageInfo | null;
   info: AppInfo | null;
   load(): Promise<void>;
   /** Stores and applies the retention policy. Resolves with how many old runs were removed. */
   saveRetention(retention: RetentionPolicy): Promise<number>;
+  /** Changes launch at login, close to tray or the pause. Rejects when the change is refused. */
+  setBackground(patch: BackgroundSettingsPatch): Promise<void>;
   refreshStorage(): Promise<void>;
 }
 
@@ -18,6 +27,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   status: 'idle',
   error: null,
   retention: null,
+  background: null,
   storage: null,
   info: null,
   async load() {
@@ -28,7 +38,14 @@ export const useSettings = create<SettingsState>((set, get) => ({
         ipc.storageInfo(),
         ipc.appInfo(),
       ]);
-      set({ status: 'ready', error: null, retention: settings.retention, storage, info });
+      set({
+        status: 'ready',
+        error: null,
+        retention: settings.retention,
+        background: settings.background,
+        storage,
+        info,
+      });
     } catch (error) {
       set({ status: 'error', error: errorMessage(error) });
     }
@@ -38,6 +55,9 @@ export const useSettings = create<SettingsState>((set, get) => ({
     set({ retention });
     await get().refreshStorage();
     return removed;
+  },
+  async setBackground(patch) {
+    set({ background: await ipc.setBackgroundSettings(patch) });
   },
   async refreshStorage() {
     try {

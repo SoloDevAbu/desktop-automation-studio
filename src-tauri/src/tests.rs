@@ -550,10 +550,13 @@ fn background_settings_are_served_changed_and_kept() {
         changed
     );
 
-    // They live in a small file of their own, and a restart reads them back. Launch at login
-    // is asked from the operating system instead (here: a stand-in that forgets).
+    // `get_settings` serves the same values, for the Settings page.
+    let all: crate::library::commands::AppSettings = app.invoke("get_settings", json!({}));
+    assert_eq!(all.background, changed);
+
+    // They are kept in the database, and a restart reads them back. Launch at login is asked
+    // from the operating system instead (here: a stand-in that forgets).
     let data_dir = app.data_dir.clone();
-    assert!(data_dir.join("background.json").is_file());
     drop(app);
     let app = build_app(data_dir.clone());
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())

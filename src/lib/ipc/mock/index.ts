@@ -894,7 +894,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     },
     pickPath: async (pick, current) => options.pickPath?.(pick, current) ?? null,
 
-    getSettings: async () => ({ retention: { ...retention } }),
+    getSettings: async () => ({ retention: { ...retention }, background: { ...background } }),
     setRetention: async (next) => {
       for (const limit of [next.max_age_days, next.max_per_workflow, next.max_total]) {
         if (limit !== null && limit < 1) {

@@ -5,7 +5,6 @@
 //! shortcuts, launch at login, the tray icon, windows) sit behind the small seams defined here
 //! and are implemented in `crate::desktop`.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -115,12 +114,11 @@ impl Background {
         app: &AppHandle<R>,
         handle: &Handle,
         state: &AppState,
-        config_dir: &Path,
         seams: Seams,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let backend: Box<dyn SettingsBackend> =
-            Box::new(settings::SettingsFile::in_dir(config_dir));
-        let stored = settings::load(backend.as_ref());
+            Box::new(settings::StoreSettings(state.store.clone()));
+        let stored = backend.load();
 
         let emitter = app.clone();
         let options = ManagerOptions {
@@ -203,7 +201,7 @@ impl Background {
                 .unwrap_or(before.automations_paused),
         };
         if after != before {
-            settings::save(self.backend.as_ref(), &after)?;
+            self.backend.save(&after)?;
             *self.stored.lock().expect("settings lock") = after;
             if after.automations_paused != before.automations_paused {
                 self.manager.set_paused(after.automations_paused);

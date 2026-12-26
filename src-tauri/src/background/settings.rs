@@ -1,7 +1,6 @@
 //! The settings of background operation, and where they are kept.
 
-use std::path::{Path, PathBuf};
-
+use das_store::Store;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -48,57 +47,33 @@ impl Default for Stored {
     }
 }
 
-/// Where [`Stored`] is kept: one small text document.
+/// Where [`Stored`] is kept.
 pub trait SettingsBackend: Send + Sync + 'static {
-    /// The stored text, or `None` if nothing was stored yet or it cannot be read.
-    fn read(&self) -> Option<String>;
-    fn write(&self, text: &str) -> Result<(), String>;
+    /// The stored settings. Anything missing or unreadable falls back to the defaults.
+    fn load(&self) -> Stored;
+    fn save(&self, stored: &Stored) -> Result<(), String>;
 }
 
-/// A JSON file in the application's configuration folder.
-pub struct SettingsFile {
-    path: PathBuf,
-}
+/// Key of the background settings in the `settings` table of the database.
+pub const SETTINGS_KEY: &str = "background";
 
-/// File name of the background settings inside the configuration folder.
-pub const SETTINGS_FILE: &str = "background.json";
+/// The `settings` table of the application's database: one JSON value under [`SETTINGS_KEY`].
+pub struct StoreSettings(pub Store);
 
-impl SettingsFile {
-    pub fn in_dir(dir: &Path) -> Self {
-        Self {
-            path: dir.join(SETTINGS_FILE),
-        }
-    }
-}
-
-impl SettingsBackend for SettingsFile {
-    fn read(&self) -> Option<String> {
-        std::fs::read_to_string(&self.path).ok()
+impl SettingsBackend for StoreSettings {
+    fn load(&self) -> Stored {
+        self.0
+            .call_blocking(|db| db.setting::<Stored>(SETTINGS_KEY))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
-    fn write(&self, text: &str) -> Result<(), String> {
-        let failed = |err: std::io::Error| format!("cannot save {}: {err}", self.path.display());
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(failed)?;
-        }
-        // Written beside the file and moved into place, so a crash never leaves half a file.
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, text).map_err(failed)?;
-        std::fs::rename(&temporary, &self.path).map_err(failed)
+    fn save(&self, stored: &Stored) -> Result<(), String> {
+        self.0
+            .call_blocking(|db| db.set_setting(SETTINGS_KEY, stored))
+            .map_err(|err| format!("cannot save the settings: {err}"))
     }
-}
-
-/// Reads the stored settings. Anything missing or unreadable falls back to the defaults.
-pub fn load(backend: &dyn SettingsBackend) -> Stored {
-    backend
-        .read()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
-pub fn save(backend: &dyn SettingsBackend, stored: &Stored) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(stored).map_err(|err| err.to_string())?;
-    backend.write(&text)
 }
 
 #[cfg(test)]
@@ -107,11 +82,10 @@ mod tests {
 
     #[test]
     fn defaults_keep_the_app_in_the_tray_and_automations_running() {
-        let dir = std::env::temp_dir().join(format!("das-settings-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let file = SettingsFile::in_dir(&dir.join("nested"));
+        let store = Store::open_in_memory().expect("opens");
+        let settings = StoreSettings(store.clone());
         assert_eq!(
-            load(&file),
+            settings.load(),
             Stored {
                 close_to_tray: true,
                 automations_paused: false
@@ -122,25 +96,28 @@ mod tests {
             close_to_tray: false,
             automations_paused: true,
         };
-        save(&file, &changed).expect("saves, creating the folder");
-        assert_eq!(load(&file), changed);
-        assert!(!dir.join("nested").join("background.json.tmp").exists());
+        settings.save(&changed).expect("saves");
+        assert_eq!(settings.load(), changed);
 
-        // A damaged file, or one from a build with fewer settings, never stops the app.
-        std::fs::write(dir.join("nested").join(SETTINGS_FILE), "{ not json").unwrap();
-        assert_eq!(load(&file), Stored::default());
-        std::fs::write(
-            dir.join("nested").join(SETTINGS_FILE),
-            r#"{"automations_paused":true}"#,
-        )
-        .unwrap();
+        // A damaged value, or one from a build with fewer settings, never stops the app.
+        store
+            .call_blocking(|db| db.set_setting(SETTINGS_KEY, &"not settings"))
+            .expect("writes");
+        assert_eq!(settings.load(), Stored::default());
+        store
+            .call_blocking(|db| {
+                db.set_setting(
+                    SETTINGS_KEY,
+                    &serde_json::json!({ "automations_paused": true }),
+                )
+            })
+            .expect("writes");
         assert_eq!(
-            load(&file),
+            settings.load(),
             Stored {
                 close_to_tray: true,
                 automations_paused: true
             }
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

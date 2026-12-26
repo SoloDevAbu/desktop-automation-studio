@@ -123,5 +123,5 @@ and enabled, or the application restarts.
 The tray menu: Open, Pause all / Resume, "Run now" for up to 8 enabled workflows, Quit. Left
 click opens the window; the tooltip summarises the trigger states.
 
-Background settings are kept in `background.json` in the application's config directory, except
-launch at login, which is read from the operating system.
+Close to tray and the pause are kept in the database (`settings` table, key `background`);
+launch at login is read from the operating system. The Settings page has a switch for each.

@@ -43,9 +43,9 @@ pub fn init_with<R: Runtime>(
     data_dir: Option<PathBuf>,
     seams: background::Seams,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (data_dir, config_dir) = match data_dir {
-        Some(dir) => (dir.clone(), dir),
-        None => (app.path().app_data_dir()?, app.path().app_config_dir()?),
+    let data_dir = match data_dir {
+        Some(dir) => dir,
+        None => app.path().app_data_dir()?,
     };
     let emitter = app.clone();
     let ui_sink: Arc<dyn EventSink> = Arc::new(move |event: ExecutionEvent| {
@@ -53,7 +53,7 @@ pub fn init_with<R: Runtime>(
         let _ = emitter.emit(EXECUTION_EVENT, &event);
     });
     let state = state::AppState::init(&data_dir, handle, ui_sink)?;
-    let background = background::Background::start(app, handle, &state, &config_dir, seams)?;
+    let background = background::Background::start(app, handle, &state, seams)?;
     app.manage(state);
     app.manage(background);
     Ok(())
