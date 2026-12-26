@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use das_core::{
-    ExecutionEvent, ExecutionStatus, IssueCode, NodeInstance, SCHEMA_VERSION, Workflow, validate,
+    ExecutionEvent, ExecutionStatus, IssueCode, NodeInstance, SCHEMA_VERSION, TriggerInfo,
+    Workflow, validate,
 };
 use das_store::{DATABASE_FILE, ExecutionSummary, RetentionPolicy, WorkflowSummary};
 use serde_json::{Value, json};
@@ -26,6 +27,24 @@ fn templates_dir() -> PathBuf {
 }
 
 // --- templates ----------------------------------------------------------------------------------
+
+/// The templates built around a trigger, with the trigger type each starts from and a payload
+/// like the one that trigger delivers. Every other template starts with `trigger.manual`.
+const TRIGGER_TEMPLATES: &[(&str, &str)] = &[
+    ("sort-new-downloads", "trigger.file_watch"),
+    ("resize-dropped-images", "trigger.file_watch"),
+    ("nightly-zip-backup", "trigger.schedule"),
+    ("uptime-check-every-5-minutes", "trigger.schedule"),
+    ("hotkey-run-a-script", "trigger.hotkey"),
+    ("note-when-an-app-starts", "trigger.app_launched"),
+];
+
+fn trigger_of(template_id: &str) -> &'static str {
+    TRIGGER_TEMPLATES
+        .iter()
+        .find(|(id, _)| *id == template_id)
+        .map_or("trigger.manual", |(_, type_id)| type_id)
+}
 
 #[test]
 fn templates_on_disk_and_in_the_binary_are_the_same_set() {
@@ -49,8 +68,8 @@ fn templates_on_disk_and_in_the_binary_are_the_same_set() {
 fn every_template_is_complete_and_valid_for_the_real_registry() {
     let registry = build_registry();
     assert!(
-        (8..=12).contains(&TEMPLATES.len()),
-        "the library ships 8 to 12 templates"
+        (8..=20).contains(&TEMPLATES.len()),
+        "the library ships 8 to 20 templates"
     );
     let mut names = BTreeSet::new();
     for (id, source) in TEMPLATES {
@@ -91,8 +110,9 @@ fn every_template_is_complete_and_valid_for_the_real_registry() {
         let triggers = workflow.triggers(|type_id| registry.is_trigger(type_id));
         assert_eq!(triggers.len(), 1, "{id}: exactly one trigger");
         assert_eq!(
-            triggers[0].type_id, "trigger.manual",
-            "{id}: manual trigger"
+            triggers[0].type_id,
+            trigger_of(id),
+            "{id}: starts manually unless it is listed in TRIGGER_TEMPLATES"
         );
 
         let positions: BTreeSet<(i64, i64)> = workflow
@@ -774,3 +794,141 @@ fn storage_info_reports_the_data_folder_and_history_size() {
     assert_eq!(info.history.execution_count, 1);
     assert!(info.history.oldest_started_at.is_some());
 }
+
+/// What a folder watch delivers for `path` inside the watched `folder`.
+fn file_event(folder: &Path, name: &str) -> Value {
+    let path = folder.join(name);
+    let part =
+        |text: Option<&std::ffi::OsStr>| text.unwrap_or_default().to_string_lossy().to_string();
+    json!({
+        "path": path.to_string_lossy(),
+        "name": name,
+        "stem": part(path.file_stem()),
+        "extension": part(path.extension()).to_lowercase(),
+        "parent": folder.to_string_lossy(),
+        "event": "created",
+        "old_path": null,
+        "folder": folder.to_string_lossy(),
+    })
+}
+
+/// Stores a trigger template with its placeholders pointing into `folder` and runs it the way
+/// its trigger would: from the trigger node, with `payload`. Returns the log messages.
+fn fire_template(app: &TestApp, template_id: &str, folder: &Path, payload: Value) -> Vec<String> {
+    let (_, source) = TEMPLATES
+        .iter()
+        .find(|(id, _)| *id == template_id)
+        .expect("template exists");
+    let root = folder.to_string_lossy().replace('\\', "/");
+    let template = templates::parse(template_id, &source.replace("/path/to", &root))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let registry = build_registry();
+    let trigger = template
+        .workflow
+        .triggers(|type_id| registry.is_trigger(type_id))
+        .remove(0);
+    let state = app.app.state::<AppState>();
+    let report = runtime()
+        .block_on(state.engine.run(
+            &template.workflow,
+            TriggerInfo::fired(&trigger.type_id, &trigger.node_id, payload),
+        ))
+        .unwrap_or_else(|err| panic!("{template_id} did not start: {err}"));
+    assert_eq!(
+        report.status,
+        ExecutionStatus::Success,
+        "{template_id}: {:?}",
+        report.error
+    );
+    app.events_until_finished()
+        .into_iter()
+        .filter_map(|event| match event {
+            ExecutionEvent::Log { entry, .. } => Some(entry.message),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_trigger_templates_do_their_job_when_the_trigger_fires() {
+    let app = test_app();
+    let root = app.data_dir.join("triggered");
+    let write = |relative: &str, content: &[u8]| {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().expect("has a parent")).expect("folder");
+        std::fs::write(path, content).expect("file");
+    };
+
+    // A finished download goes into a folder named after its type; an unfinished one stays.
+    let downloads = root.join("Downloads");
+    write("Downloads/report.pdf", b"pdf");
+    write("Downloads/movie.mkv.crdownload", b"half");
+    let logs = fire_template(
+        &app,
+        "sort-new-downloads",
+        &root,
+        file_event(&downloads, "report.pdf"),
+    );
+    assert!(last(&logs).starts_with("Moved report.pdf to "), "{logs:?}");
+    assert!(downloads.join("PDF/report.pdf").is_file());
+    let logs = fire_template(
+        &app,
+        "sort-new-downloads",
+        &root,
+        file_event(&downloads, "movie.mkv.crdownload"),
+    );
+    assert!(logs.is_empty(), "{logs:?}");
+    assert!(downloads.join("movie.mkv.crdownload").is_file());
+
+    // A dropped image gets a resized copy in the other folder; the original stays.
+    write("Inbox/pixel.bmp", ONE_PIXEL_BMP);
+    let logs = fire_template(
+        &app,
+        "resize-dropped-images",
+        &root,
+        file_event(&root.join("Inbox"), "pixel.bmp"),
+    );
+    assert!(last(&logs).starts_with("Resized pixel.bmp to "), "{logs:?}");
+    assert!(root.join("Resized/pixel.bmp").is_file());
+    assert!(root.join("Inbox/pixel.bmp").is_file());
+
+    // The scheduled backup leaves one dated archive.
+    write("Documents/plan.md", b"plan");
+    let due = json!({ "scheduled_at": 0, "fired_at": 0, "scheduled_time": "", "fired_time": "" });
+    let logs = fire_template(&app, "nightly-zip-backup", &root, due);
+    assert!(last(&logs).starts_with("Backup written to "), "{logs:?}");
+    let archives: Vec<_> = std::fs::read_dir(root.join("Backups"))
+        .expect("backup folder was created")
+        .flatten()
+        .collect();
+    assert_eq!(archives.len(), 1);
+
+    // Each start of the program adds a line to the file.
+    for _ in 0..2 {
+        let started =
+            json!({ "name": "notepad.exe", "event": "started", "count": 1, "detected_at": 0 });
+        fire_template(&app, "note-when-an-app-starts", &root, started);
+    }
+    let noted = std::fs::read_to_string(root.join("app-log.txt")).expect("written");
+    assert_eq!(noted.lines().count(), 2, "{noted:?}");
+    assert!(noted.starts_with("notepad.exe started at "), "{noted:?}");
+
+    // The hotkey template reports what the command printed.
+    let pressed = json!({ "shortcut": "Ctrl+Alt+R", "pressed_at": 0 });
+    let logs = fire_template(&app, "hotkey-run-a-script", &root, pressed);
+    assert!(last(&logs).starts_with("Exit code 0: "), "{logs:?}");
+}
+
+/// The last log message: the template's own report (steps may log before it).
+fn last(logs: &[String]) -> &str {
+    logs.last().map_or("", String::as_str)
+}
+
+/// A 1x1 BMP: the simplest image file to write out by hand. (The watch pattern of the template is
+/// not involved here; the trigger is fired directly.)
+const ONE_PIXEL_BMP: &[u8] = &[
+    b'B', b'M', 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, // file header: size 58, pixels at 54
+    40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0, // info header: 1 x 1, 1 plane, 24 bit
+    0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // no compression
+    255, 0, 0, 0, // one blue pixel, padded to 4 bytes
+];
