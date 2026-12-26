@@ -1,7 +1,14 @@
 name: Release
 
-# Builds unsigned installers and attaches them to a draft GitHub Release.
-# Signing and auto-update are a later decision (see docs/PLAN.md).
+# Builds the unsigned installers and enforces the size budgets (docs/PERFORMANCE.md).
+#
+#   push of a v* tag    build -> draft GitHub Release with the installers attached
+#   manual dispatch     build only: installers are kept as workflow artifacts, nothing is
+#                       published and no tag is created. This is also the on-demand size check,
+#                       so pull requests never pay for a release build.
+#
+# The build jobs only ever get a read-only token; the one job that can write (`publish`) does not
+# exist on a manual run. Signing and auto-update are a later decision (see docs/PLAN.md).
 on:
   push:
     tags: ['v*']
@@ -12,10 +19,14 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # Budgets in bytes. The Windows installer budget is the one from docs/PLAN.md; the executable
+  # budget is a tripwire a little above today's size, so growth is a decision and not an accident.
+  WINDOWS_INSTALLER_BUDGET: 10485760
+  WINDOWS_EXE_BUDGET: 12582912
 
 jobs:
   build:
@@ -26,10 +37,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows-nsis, os: windows-latest, bundles: nsis }
-          - { name: macos-dmg, os: macos-latest, bundles: dmg }
+          - name: windows-nsis
+            os: windows-latest
+            args: --bundles nsis
+          # One dmg for Apple silicon and Intel.
+          - name: macos-dmg
+            os: macos-latest
+            args: --bundles dmg --target universal-apple-darwin
+            rust-targets: aarch64-apple-darwin x86_64-apple-darwin
           # Built on the oldest supported Ubuntu so the AppImage runs on older glibc.
-          - { name: linux-appimage-deb, os: ubuntu-22.04, bundles: 'appimage,deb' }
+          - name: linux-appimage-deb
+            os: ubuntu-22.04
+            args: --bundles appimage,deb
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux system packages
@@ -41,41 +60,56 @@ jobs:
           node-version-file: .nvmrc
       - run: pnpm install --frozen-lockfile
       - name: Install Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          # On a tag push the release uses that tag; a manual run derives it from the app version.
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseName: Desktop Automation Studio v__VERSION__
-          releaseBody: Unsigned build. See the assets below for installers.
-          releaseDraft: true
-          prerelease: false
-          args: --bundles ${{ matrix.bundles }}
-      - name: Report installer sizes
         shell: bash
         run: |
-          budget=$((10 * 1024 * 1024)) # Windows installer budget from docs/PLAN.md
-          {
-            echo "### Installer sizes (${{ matrix.name }})"
-            echo
-            echo "| File | Size |"
-            echo "|---|---|"
-          } >> "$GITHUB_STEP_SUMMARY"
-          found=0
-          while IFS= read -r file; do
-            found=1
-            bytes=$(wc -c < "$file" | tr -d ' ')
-            size=$(awk -v b="$bytes" 'BEGIN { printf "%.2f MB", b / 1048576 }')
-            echo "$size  $file"
-            echo "| \`$(basename "$file")\` | $size |" >> "$GITHUB_STEP_SUMMARY"
-            if [[ "$file" == *.exe && "$bytes" -gt "$budget" ]]; then
-              echo "::warning::Windows installer is $size, over the 10 MB budget."
-            fi
-          done < <(find target -path '*/release/bundle/*' -type f \
-            \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \))
-          if [ "$found" -eq 0 ]; then
-            echo "::error::No installers were produced."
-            exit 1
+          rustup toolchain install
+          if [ -n "${{ matrix.rust-targets }}" ]; then
+            rustup target add ${{ matrix.rust-targets }}
           fi
+      # No Rust cache on purpose: with fat LTO little of a release build is reusable, releases are
+      # rare, and three more large caches would push the caches pull requests depend on out of
+      # the repository's quota.
+      - name: Build installers
+        run: pnpm tauri build ${{ matrix.args }}
+      - name: Check the frontend bundle budget
+        run: node scripts/bundle-size.mjs --summary
+      - name: Report sizes and enforce budgets
+        id: sizes
+        shell: bash
+        run: bash scripts/release-sizes.sh --summary --stage out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+          # Installers are already compressed.
+          compression-level: 0
+
+  publish:
+    name: publish draft release
+    # Only a tag publishes. A manual run stops after `build`.
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installers-*
+          path: out
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l out
+          gh release create "$TAG" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "Desktop Automation Studio $TAG" \
+            --notes "Unsigned build. Windows SmartScreen and macOS Gatekeeper will warn on first start; see the README for how to open it."
