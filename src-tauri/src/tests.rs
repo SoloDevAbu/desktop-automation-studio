@@ -870,7 +870,11 @@ fn the_data_folder_override_takes_only_an_absolute_path() {
 fn the_application_lives_entirely_in_the_folder_it_is_given() {
     let app = test_app();
     let info: crate::library::commands::StorageInfo = app.invoke("storage_info", json!({}));
-    assert_eq!(PathBuf::from(&info.data_dir), app.data_dir);
-    assert!(PathBuf::from(&info.database_file).starts_with(&app.data_dir));
+    // Compared as resolved paths: the temporary folder is behind a link on macOS.
+    let given = std::fs::canonicalize(&app.data_dir).expect("the folder exists");
+    let reported = std::fs::canonicalize(&info.data_dir).expect("the reported folder exists");
+    assert_eq!(reported, given);
+    let database = std::fs::canonicalize(&info.database_file).expect("the database exists");
+    assert!(database.starts_with(&given));
     assert!(app.data_dir.join("automation.sqlite3").is_file());
 }
