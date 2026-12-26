@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use ts_rs::{Config, TS};
 
 use crate::EXECUTION_EVENT;
+use crate::background::TRIGGER_STATUS_EVENT;
 
 /// Exports every type reachable from the IPC surface into `dir`.
 fn export_all(dir: &Path) {
@@ -40,6 +41,9 @@ fn export_all(dir: &Path) {
         das_store::SearchResults,
         // Shell.
         crate::commands::AppInfo,
+        crate::background::settings::BackgroundSettings,
+        crate::background::settings::BackgroundSettingsPatch,
+        crate::background::TriggerStatusEvent,
         crate::error::CommandError,
         // Library and settings.
         crate::library::templates::Template,
@@ -88,6 +92,9 @@ fn index_file(files: &BTreeMap<String, String>) -> String {
     }
     out.push_str(&format!(
         "\n/** Name of the Tauri event that carries `ExecutionEvent` payloads. */\nexport const EXECUTION_EVENT = '{EXECUTION_EVENT}';\n"
+    ));
+    out.push_str(&format!(
+        "\n/** Name of the Tauri event that carries `TriggerStatusEvent` payloads. */\nexport const TRIGGER_STATUS_EVENT = '{TRIGGER_STATUS_EVENT}';\n"
     ));
     out
 }

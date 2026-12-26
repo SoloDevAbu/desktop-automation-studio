@@ -37,6 +37,95 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+const BACKGROUND_ROWS: {
+  key: 'launch_at_login' | 'close_to_tray' | 'automations_paused';
+  label: string;
+  help: string;
+}[] = [
+  {
+    key: 'launch_at_login',
+    label: 'Launch at login',
+    help: 'Starts with the computer, in the tray and without a window, so triggers work right away.',
+  },
+  {
+    key: 'close_to_tray',
+    label: 'Keep running in the tray when the window is closed',
+    help: 'Triggers keep working without a window. When off, closing the window quits the app.',
+  },
+  {
+    key: 'automations_paused',
+    label: 'Pause all automations',
+    help: 'No trigger starts a workflow while this is on. Running a workflow by hand still works.',
+  },
+];
+
+function BackgroundSwitches() {
+  const background = useSettings((state) => state.background);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // The tray menu can pause and resume too: follow it while this page is open.
+  useEffect(() => {
+    let stop: (() => void) | null = null;
+    let closed = false;
+    void ipc
+      .onTriggerStatus(({ paused }) => {
+        const current = useSettings.getState().background;
+        if (current && current.automations_paused !== paused) {
+          useSettings.setState({ background: { ...current, automations_paused: paused } });
+        }
+      })
+      .then((unlisten) => {
+        if (closed) unlisten();
+        else stop = unlisten;
+      });
+    return () => {
+      closed = true;
+      stop?.();
+    };
+  }, []);
+
+  if (!background) return null;
+
+  async function change(key: (typeof BACKGROUND_ROWS)[number]['key'], on: boolean): Promise<void> {
+    setBusy(true);
+    setError(null);
+    try {
+      await useSettings.getState().setBackground({ [key]: on });
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 flex flex-col gap-3">
+      {BACKGROUND_ROWS.map(({ key, label, help }) => (
+        <div key={key} className="flex items-start gap-3">
+          <div className="pt-0.5">
+            <Switch
+              checked={background[key]}
+              onChange={(on) => void change(key, on)}
+              label={label}
+              disabled={busy}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div>{label}</div>
+            <p className="text-xs text-muted">{help}</p>
+          </div>
+        </div>
+      ))}
+      {error && (
+        <p role="alert" className="text-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function RetentionForm() {
   const retention = useSettings((state) => state.retention);
   const storage = useSettings((state) => state.storage);
@@ -248,17 +337,8 @@ export default function SettingsPage() {
                 <RetentionForm />
               </Section>
 
-              {/*
-                PHASE 4: "Startup and background" settings go here, as their own <Section>:
-                launch at login (autostart plugin) and keep running in the tray when the window
-                is closed. Store them with `Db::set_setting` under their own keys and add them to
-                `AppSettings` (src-tauri/src/library/commands.rs).
-              */}
               <Section title="Startup and background">
-                <p className="mt-1 text-muted">
-                  Launching at login and running in the tray after the window is closed arrive
-                  together with background triggers.
-                </p>
+                <BackgroundSwitches />
               </Section>
 
               <Section title="Data">

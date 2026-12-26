@@ -15,6 +15,8 @@ use ts_rs::TS;
 
 use super::templates::{self, Template};
 use super::transfer;
+use crate::background::Background;
+use crate::background::settings::BackgroundSettings;
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
 
@@ -35,6 +37,9 @@ pub struct ImportResult {
 pub struct AppSettings {
     /// How much execution history is kept.
     pub retention: RetentionPolicy,
+    /// Launch at login, close to tray and whether automations are paused. Changed with
+    /// `set_background_settings`.
+    pub background: BackgroundSettings,
 }
 
 /// Where the application keeps its data and how much there is.
@@ -254,9 +259,15 @@ pub async fn pick_path<R: Runtime>(
 // --- settings -----------------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn get_settings(state: State<'_, AppState>) -> CommandResult<AppSettings> {
+pub async fn get_settings(
+    state: State<'_, AppState>,
+    background: State<'_, Background>,
+) -> CommandResult<AppSettings> {
     let retention = state.store.call(|db| db.retention_policy()).await?;
-    Ok(AppSettings { retention })
+    Ok(AppSettings {
+        retention,
+        background: background.settings(),
+    })
 }
 
 /// Stores the history retention policy and applies it right away. Returns how many executions

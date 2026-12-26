@@ -1,7 +1,7 @@
 import type { Backend } from './backend.ts';
 import { createTauriBackend } from './tauri.ts';
 
-export type { Backend, ExecutionEventHandler, Unlisten } from './backend.ts';
+export type { Backend, ExecutionEventHandler, TriggerStatusHandler, Unlisten } from './backend.ts';
 export { IpcError, errorMessage, toIpcError } from './errors.ts';
 
 let backend: Promise<Backend> | null = null;

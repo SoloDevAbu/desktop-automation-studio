@@ -2,6 +2,8 @@
 
 export type { AppInfo } from './AppInfo';
 export type { AppSettings } from './AppSettings';
+export type { BackgroundSettings } from './BackgroundSettings';
+export type { BackgroundSettingsPatch } from './BackgroundSettingsPatch';
 export type { CommandError } from './CommandError';
 export type { ConfigField } from './ConfigField';
 export type { Edge } from './Edge';
@@ -36,6 +38,9 @@ export type { StorageInfo } from './StorageInfo';
 export type { Template } from './Template';
 export type { TriggerConfig } from './TriggerConfig';
 export type { TriggerInfo } from './TriggerInfo';
+export type { TriggerState } from './TriggerState';
+export type { TriggerStatus } from './TriggerStatus';
+export type { TriggerStatusEvent } from './TriggerStatusEvent';
 export type { ValidationIssue } from './ValidationIssue';
 export type { Workflow } from './Workflow';
 export type { WorkflowSummary } from './WorkflowSummary';
@@ -43,3 +48,6 @@ export type { JsonValue } from './serde_json/JsonValue';
 
 /** Name of the Tauri event that carries `ExecutionEvent` payloads. */
 export const EXECUTION_EVENT = 'execution-event';
+
+/** Name of the Tauri event that carries `TriggerStatusEvent` payloads. */
+export const TRIGGER_STATUS_EVENT = 'trigger-status';

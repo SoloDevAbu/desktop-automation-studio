@@ -4,9 +4,11 @@ import type { ExecutionStatus, ImportResult, WorkflowSummary } from '../bindings
 import { ConfirmDialog, Dialog } from '../components/Dialog.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { Switch } from '../components/Switch.tsx';
+import { TriggerSummary } from '../components/TriggerSummary.tsx';
 import { formatRelativeTime } from '../lib/format.ts';
 import { errorMessage } from '../lib/ipc/index.ts';
 import { navigate, routePath } from '../lib/router.ts';
+import { useTriggers } from '../stores/triggers.ts';
 import { useWorkflows } from '../stores/workflows.ts';
 
 type Pending =
@@ -179,6 +181,7 @@ function Row({
             </>
           )}
         </p>
+        {workflow.enabled && <TriggerSummary workflowId={workflow.id} />}
       </div>
       <button
         type="button"
@@ -240,6 +243,7 @@ export function WorkflowsPage() {
 
   useEffect(() => {
     void useWorkflows.getState().load();
+    useTriggers.getState().watch();
   }, []);
 
   const visible = useMemo(() => {

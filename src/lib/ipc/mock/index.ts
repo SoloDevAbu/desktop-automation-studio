@@ -1,4 +1,5 @@
 import type {
+  BackgroundSettings,
   ExecutionDetail,
   ExecutionEvent,
   ExecutionStatus,
@@ -12,13 +13,14 @@ import type {
   PathPick,
   RetentionPolicy,
   Template,
+  TriggerStatus,
   ValidationIssue,
   Workflow,
   WorkflowSummary,
 } from '../../../bindings/index.ts';
 import { effectiveValue, isFieldVisible, isMissing } from '../../config.ts';
 import { downstreamNodeIds, topologicalOrder } from '../../graph.ts';
-import type { Backend, ExecutionEventHandler } from '../backend.ts';
+import type { Backend, ExecutionEventHandler, TriggerStatusHandler } from '../backend.ts';
 import { IpcError } from '../errors.ts';
 import { evaluate, renderDeep, syntaxError } from './expr.ts';
 import {
@@ -107,6 +109,78 @@ export function createMockBackend(options: MockOptions = {}): Backend {
   const history: ExecutionDetail[] = [];
   const running = new Map<string, Run>();
   const listeners = new Set<ExecutionEventHandler>();
+  const statusListeners = new Set<TriggerStatusHandler>();
+  const background: BackgroundSettings = {
+    launch_at_login: false,
+    close_to_tray: true,
+    automations_paused: false,
+  };
+
+  /** When each interval schedule was armed, by workflow, node and period. */
+  const armedAt = new Map<string, number>();
+  const UNIT_MS: Record<string, number> = { seconds: 1000, minutes: 60_000, hours: 3_600_000 };
+
+  /** The next run of an interval schedule; the mock does not evaluate cron expressions. */
+  function nextRun(workflowId: string, node: Workflow['nodes'][number]): number | null {
+    if (node.type !== 'trigger.schedule' || (node.config.mode ?? 'interval') !== 'interval') {
+      return null;
+    }
+    const period = Number(node.config.every ?? 5) * (UNIT_MS[String(node.config.unit)] ?? 60_000);
+    if (!(period > 0)) return null;
+    const key = `${workflowId}/${node.id}/${period}`;
+    const start = armedAt.get(key) ?? now();
+    armedAt.set(key, start);
+    return start + (Math.floor((now() - start) / period) + 1) * period;
+  }
+
+  /** Why a trigger cannot be armed: a required setting is missing. */
+  function triggerProblem(node: Workflow['nodes'][number]): string | null {
+    const fields = metaById.get(node.type)?.config ?? [];
+    const valueOf = (key: string): unknown =>
+      node.config[key] ?? fields.find((field) => field.key === key)?.default ?? null;
+    for (const field of fields) {
+      const condition = field.show_when;
+      const shown = !condition || condition.equals.some((v) => v === valueOf(condition.field));
+      const value = node.config[field.key];
+      if (field.required && shown && (value === undefined || value === null || value === '')) {
+        return `${field.label} is required`;
+      }
+    }
+    return null;
+  }
+
+  /** One entry per trigger node of the enabled workflows. The mock arms them but never fires. */
+  function triggerStatus(): TriggerStatus[] {
+    const result: TriggerStatus[] = [];
+    const ids = [...workflows.keys()].sort();
+    for (const id of ids) {
+      const { workflow } = workflows.get(id)!;
+      if (!workflow.enabled) continue;
+      for (const node of workflow.nodes) {
+        if (node.disabled || node.type === 'trigger.manual') continue;
+        if (metaById.get(node.type)?.behavior !== 'trigger') continue;
+        const problem = triggerProblem(node);
+        const paused = background.automations_paused;
+        result.push({
+          workflow_id: id,
+          node_id: node.id,
+          type_id: node.type,
+          state: problem ? 'error' : paused ? 'paused' : 'active',
+          message: problem,
+          next_run_at: problem || paused ? null : nextRun(id, node),
+          last_fired_at: null,
+          fired: 0,
+          skipped: 0,
+        });
+      }
+    }
+    return result;
+  }
+
+  function emitStatus(): void {
+    const event = { paused: background.automations_paused, triggers: triggerStatus() };
+    for (const listener of [...statusListeners]) listener(clone(event));
+  }
   let counter = 0;
   let retention = DEFAULT_RETENTION;
 
@@ -671,6 +745,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
       };
       workflows.set(workflow.id, entry);
       persist();
+      emitStatus();
       return summary(entry);
     },
     duplicateWorkflow: async (id) => {
@@ -699,11 +774,13 @@ export function createMockBackend(options: MockOptions = {}): Backend {
         if (history[i]!.execution.workflow_id === id) history.splice(i, 1);
       }
       persist();
+      emitStatus();
     },
     setWorkflowEnabled: async (id, enabled) => {
       const entry = stored(id);
       entry.workflow.enabled = enabled;
       persist();
+      emitStatus();
       return summary(entry);
     },
     validateWorkflow: async (workflow) => validate(workflow),
@@ -852,7 +929,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     },
     pickPath: async (pick, current) => options.pickPath?.(pick, current) ?? null,
 
-    getSettings: async () => ({ retention: { ...retention } }),
+    getSettings: async () => ({ retention: { ...retention }, background: { ...background } }),
     setRetention: async (next) => {
       for (const limit of [next.max_age_days, next.max_per_workflow, next.max_total]) {
         if (limit !== null && limit < 1) {
@@ -882,11 +959,25 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     openDataFolder: async () => {
       throw new IpcError('invalid', 'the data folder can only be opened in the desktop app');
     },
+    getBackgroundSettings: async () => ({ ...background }),
+    setBackgroundSettings: async (patch) => {
+      Object.assign(background, clone(patch));
+      emitStatus();
+      return { ...background };
+    },
+    listTriggerStatus: async (workflowId) =>
+      triggerStatus().filter((status) => !workflowId || status.workflow_id === workflowId),
 
     onExecutionEvent: async (handler) => {
       listeners.add(handler);
       return () => {
         listeners.delete(handler);
+      };
+    },
+    onTriggerStatus: async (handler) => {
+      statusListeners.add(handler);
+      return () => {
+        statusListeners.delete(handler);
       };
     },
   };

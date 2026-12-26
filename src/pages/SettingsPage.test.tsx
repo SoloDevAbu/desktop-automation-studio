@@ -12,7 +12,14 @@ let backend: Backend;
 beforeEach(() => {
   backend = createMockBackend({ stepMs: 0 });
   setBackend(backend);
-  useSettings.setState({ status: 'idle', error: null, retention: null, storage: null, info: null });
+  useSettings.setState({
+    status: 'idle',
+    error: null,
+    retention: null,
+    background: null,
+    storage: null,
+    info: null,
+  });
 });
 
 async function openSettings(): Promise<HTMLElement> {
@@ -38,8 +45,48 @@ describe('Settings page', () => {
     expect(about).toHaveTextContent('App version0.1.0-mock');
     expect(about).toHaveTextContent('Engine versionmock');
     expect(about).toHaveTextContent('Workflow format1');
-    // Phase 4 adds its switches to this section.
-    expect(screen.getByRole('region', { name: 'Startup and background' })).toBeVisible();
+  });
+
+  it('shows the background switches and stores a change', async () => {
+    await openSettings();
+    const section = screen.getByRole('region', { name: 'Startup and background' });
+    const launch = within(section).getByRole('switch', { name: 'Launch at login' });
+    const tray = within(section).getByRole('switch', {
+      name: 'Keep running in the tray when the window is closed',
+    });
+    const paused = within(section).getByRole('switch', { name: 'Pause all automations' });
+    expect(launch).not.toBeChecked();
+    expect(tray).toBeChecked();
+    expect(paused).not.toBeChecked();
+
+    fireEvent.click(launch);
+    await waitFor(() => expect(launch).toBeChecked());
+    fireEvent.click(tray);
+    await waitFor(() => expect(tray).not.toBeChecked());
+    expect(await backend.getBackgroundSettings()).toEqual({
+      launch_at_login: true,
+      close_to_tray: false,
+      automations_paused: false,
+    });
+  });
+
+  it('follows a pause made elsewhere, such as from the tray', async () => {
+    await openSettings();
+    const paused = screen.getByRole('switch', { name: 'Pause all automations' });
+    await backend.setBackgroundSettings({ automations_paused: true });
+    await waitFor(() => expect(paused).toBeChecked());
+  });
+
+  it('keeps a switch as it was and says why when a change is refused', async () => {
+    setBackend({
+      ...backend,
+      setBackgroundSettings: () => Promise.reject(new Error('Could not change launch at login')),
+    });
+    await openSettings();
+    const launch = screen.getByRole('switch', { name: 'Launch at login' });
+    fireEvent.click(launch);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not change launch at login');
+    expect(launch).not.toBeChecked();
   });
 
   it('saves a changed retention and reports what was pruned', async () => {

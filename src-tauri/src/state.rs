@@ -22,6 +22,7 @@ pub struct AppState {
 pub fn build_registry() -> NodeRegistry {
     let mut registry = NodeRegistry::with_builtins();
     das_nodes::register(&mut registry);
+    das_triggers::register(&mut registry);
     registry
 }
 

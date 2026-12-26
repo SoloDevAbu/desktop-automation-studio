@@ -6,6 +6,7 @@ import { useEditor } from '../stores/editor.ts';
 import { useNodeTypes } from '../stores/nodeTypes.ts';
 import { useRun } from '../stores/run.ts';
 import { ConfigForm } from './ConfigForm.tsx';
+import { TriggerStatusPanel } from './TriggerStatusPanel.tsx';
 import { buildSuggestions } from './suggestions.ts';
 
 /** `''` for no selection, the node id for exactly one, `#<n>` for several. */
@@ -75,6 +76,10 @@ function StepSettings({ nodeId }: { nodeId: string }) {
           </p>
         </div>
       </header>
+
+      {meta?.behavior === 'trigger' && data.type !== 'trigger.manual' && (
+        <TriggerStatusPanel nodeId={nodeId} />
+      )}
 
       {nodeIssues.length > 0 && (
         <ul

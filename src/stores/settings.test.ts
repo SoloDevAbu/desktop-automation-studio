@@ -10,7 +10,14 @@ let backend: Backend;
 beforeEach(() => {
   backend = createMockBackend({ stepMs: 0 });
   setBackend(backend);
-  useSettings.setState({ status: 'idle', error: null, retention: null, storage: null, info: null });
+  useSettings.setState({
+    status: 'idle',
+    error: null,
+    retention: null,
+    background: null,
+    storage: null,
+    info: null,
+  });
 });
 
 describe('retention draft', () => {
@@ -45,6 +52,11 @@ describe('settings store', () => {
     const state = useSettings.getState();
     expect(state.status).toBe('ready');
     expect(state.retention).toEqual({ max_age_days: 30, max_per_workflow: 200, max_total: 5000 });
+    expect(state.background).toEqual({
+      launch_at_login: false,
+      close_to_tray: true,
+      automations_paused: false,
+    });
     expect(state.storage?.history.execution_count).toBe(0);
     expect(state.info?.schema_version).toBe(1);
   });
@@ -65,6 +77,13 @@ describe('settings store', () => {
       useSettings.getState().saveRetention({ ...policy, max_total: 0 }),
     ).rejects.toMatchObject({ code: 'invalid' });
     expect(useSettings.getState().retention).toEqual(policy);
+  });
+
+  it('changes a background setting and keeps what the backend answered', async () => {
+    await useSettings.getState().load();
+    await useSettings.getState().setBackground({ automations_paused: true });
+    expect(useSettings.getState().background?.automations_paused).toBe(true);
+    expect((await backend.getSettings()).background.automations_paused).toBe(true);
   });
 
   it('reports a failing backend', async () => {

@@ -46,7 +46,11 @@ Arguments marked `?` may be omitted.
 | `duplicate_workflow` | `id: string` | `Workflow` | Copy with a new id, ` (copy)` appended to the name, disabled. |
 | `delete_workflow` | `id: string` | `null` | Cancels its running executions and deletes its history too. `not_found` if unknown. |
 | `set_workflow_enabled` | `id: string`, `enabled: boolean` | `WorkflowSummary` | Arms or disarms the workflow's triggers. Manual runs ignore the flag. |
-| `validate_workflow` | `workflow: Workflow` | `ValidationIssue[]` | Checks a draft without saving or running it. Empty list = can run. Never rejects. |
+| `validate_workflow` | `workflow: Workflow` | `ValidationIssue[]` | Checks a draft without saving or running it, including the settings of its trigger nodes (a bad cron expression, an unusable shortcut). Empty list = can run. Never rejects. |
+
+`save_workflow`, `set_workflow_enabled` and `delete_workflow` also update the workflow's
+triggers. A trigger that cannot be armed (missing folder, shortcut in use) never fails the
+command: it shows up in `list_trigger_status` with state `error`.
 
 ### Executions
 
@@ -110,21 +114,42 @@ password, an API key) is in the file. The UI says so after every export; any oth
 
 | Command | Arguments | Returns | Notes |
 |---|---|---|---|
-| `get_settings` | — | `AppSettings` | The stored settings; currently the history `retention`. |
+| `get_settings` | — | `AppSettings` | The stored settings: the history `retention` and the `background` settings (change those with `set_background_settings`). |
 | `set_retention` | `retention: RetentionPolicy` | `number` | Stores the policy, applies it at once and returns how many executions that removed. Each limit is a whole number ≥ 1 or `null` for "no limit"; `invalid` otherwise. |
 | `storage_info` | — | `StorageInfo` | The data folder, the database file, and history totals (`HistoryStats`: count, oldest start, database size). |
 | `open_data_folder` | — | `null` | Opens the data folder in the system file manager. |
 
 Settings live in the `settings` table of the database (one JSON value per key; the retention is
-`history.retention`). An unreadable value falls back to the default.
+`history.retention`, close to tray and the pause are `background`; launch at login is asked from
+the operating system). An unreadable value falls back to the default.
+### Background
+
+See [TRIGGERS.md](TRIGGERS.md) for what triggers do.
+
+| Command | Arguments | Returns | Notes |
+|---|---|---|---|
+| `get_background_settings` | — | `BackgroundSettings` | `launch_at_login` (read from the operating system), `close_to_tray` (default `true`), `automations_paused`. |
+| `set_background_settings` | `settings: BackgroundSettingsPatch` | `BackgroundSettings` | Changes the fields that are present and returns all of them. `invalid` if the operating system refuses launch at login or the settings cannot be stored; nothing is changed then. |
+| `list_trigger_status` | `workflow_id?: string` | `TriggerStatus[]` | One entry per trigger node of every enabled workflow (or of one), sorted by workflow and node. Reflects every command that resolved before it. |
+
+`TriggerStatus.state` is `active`, `paused` (all automations are paused) or `error` (with
+`message`; an `active` trigger can carry a `message` too, about the last run that could not be
+started or was dropped). `next_run_at` is set for schedules. `fired` and `skipped` count since the
+trigger was armed; `skipped` covers the overlap policy, a full line, a run that waited too long
+and a missed scheduled run that is set to be skipped. A workflow that is disabled, or has only a manual trigger, has no entries.
 
 ## Events
 
-There is one event, emitted to every window:
+Two events are emitted to every window:
 
 | Event name | Payload |
 |---|---|
 | `execution-event` (exported as `EXECUTION_EVENT`) | `ExecutionEvent` |
+| `trigger-status` (exported as `TRIGGER_STATUS_EVENT`) | `TriggerStatusEvent` |
+
+`trigger-status` carries `paused` and the complete `triggers` list (what `list_trigger_status`
+returns without an argument) whenever a trigger is armed, disarmed, fires, fails or is paused.
+It is not replayed: call `list_trigger_status` when a window opens.
 
 `ExecutionEvent` is a union discriminated by `type`; every variant carries `execution_id`.
 
@@ -202,6 +227,8 @@ The generated types, by purpose:
   `SearchResults`.
 - **Library and settings**: `Template`, `ImportResult`, `PathPick`, `AppSettings`, `RetentionPolicy`,
   `StorageInfo`, `HistoryStats`.
+- **Background**: `BackgroundSettings`, `BackgroundSettingsPatch`, `TriggerStatus`,
+  `TriggerState`, `TriggerStatusEvent`.
 - **Shell**: `AppInfo`, `CommandError`, `ErrorCode`.
 
 How the graph maps to the model:

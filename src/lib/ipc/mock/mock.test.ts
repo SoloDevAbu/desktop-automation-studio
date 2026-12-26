@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ExecutionEvent, Workflow } from '../../../bindings/index.ts';
+import type { ExecutionEvent, TriggerStatusEvent, Workflow } from '../../../bindings/index.ts';
 import { edge, node, workflow } from '../../../test/workflows.ts';
 import type { Backend } from '../backend.ts';
 import { evaluate, render } from './expr.ts';
@@ -358,5 +358,101 @@ describe('mock backend: simulated executions', () => {
     expect(await backend.listExecutions({ workflow_id: 'one' })).toHaveLength(1);
     expect(await backend.clearHistory('one')).toBe(1);
     expect(await backend.listExecutions()).toHaveLength(1);
+  });
+});
+
+describe('mock backend: background', () => {
+  const scheduled = (id: string, enabled: boolean): Workflow => ({
+    ...workflow([node('clock', 'trigger.schedule'), node('manual', 'trigger.manual')], [], id),
+    enabled,
+  });
+
+  it('serves the trigger node types', async () => {
+    const ids = (await fast().listNodeTypes()).map((meta) => meta.id);
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        'trigger.app_launched',
+        'trigger.file_watch',
+        'trigger.hotkey',
+        'trigger.schedule',
+      ]),
+    );
+  });
+
+  it('keeps settings and applies a patch field by field', async () => {
+    const backend = fast();
+    expect(await backend.getBackgroundSettings()).toEqual({
+      launch_at_login: false,
+      close_to_tray: true,
+      automations_paused: false,
+    });
+    expect(await backend.setBackgroundSettings({ launch_at_login: true })).toEqual({
+      launch_at_login: true,
+      close_to_tray: true,
+      automations_paused: false,
+    });
+  });
+
+  it('lists the triggers of enabled workflows and announces changes', async () => {
+    const backend = fast();
+    const seen: TriggerStatusEvent[] = [];
+    const stop = await backend.onTriggerStatus((event) => seen.push(event));
+
+    await backend.saveWorkflow(scheduled('on', true));
+    await backend.saveWorkflow(scheduled('off', false));
+    expect(await backend.listTriggerStatus()).toMatchObject([
+      { workflow_id: 'on', node_id: 'clock', type_id: 'trigger.schedule', state: 'active' },
+    ]);
+    expect(await backend.listTriggerStatus('off')).toEqual([]);
+
+    await backend.setWorkflowEnabled('off', true);
+    expect(await backend.listTriggerStatus('off')).toHaveLength(1);
+    await backend.setBackgroundSettings({ automations_paused: true });
+    expect(seen.at(-1)).toMatchObject({ paused: true });
+    expect(seen.at(-1)!.triggers.map((trigger) => trigger.state)).toEqual(['paused', 'paused']);
+
+    await backend.deleteWorkflow('off');
+    expect(seen.at(-1)!.triggers).toHaveLength(1);
+    stop();
+    await backend.deleteWorkflow('on');
+    expect(seen.at(-1)!.triggers).toHaveLength(1);
+  });
+
+  it('gives an interval schedule a next run and reports a trigger that cannot be armed', async () => {
+    let time = 1_000_000;
+    const backend = createMockBackend({ stepMs: 0, now: () => time });
+    await backend.saveWorkflow({
+      ...workflow(
+        [
+          node('clock', 'trigger.schedule', { every: 10, unit: 'minutes' }),
+          node('cron', 'trigger.schedule', { mode: 'cron', cron: '0 9 * * *' }),
+          node('watch', 'trigger.file_watch'),
+        ],
+        [],
+        'wf',
+      ),
+      enabled: true,
+    });
+    const status = await backend.listTriggerStatus('wf');
+    expect(status).toMatchObject([
+      { node_id: 'clock', state: 'active', message: null, next_run_at: 1_600_000 },
+      { node_id: 'cron', state: 'active', next_run_at: null },
+      { node_id: 'watch', state: 'error', message: 'Folder is required', next_run_at: null },
+    ]);
+
+    // The schedule keeps its rhythm as time passes.
+    time += 1_500_000;
+    expect((await backend.listTriggerStatus('wf'))[0]!.next_run_at).toBe(2_800_000);
+  });
+
+  it('mirrors the guard settings of the trigger types', async () => {
+    const types = await fast().listNodeTypes();
+    const defaultOf = (id: string, key: string) =>
+      types.find((meta) => meta.id === id)!.config.find((field) => field.key === key)?.default;
+    expect(defaultOf('trigger.file_watch', 'rate_limit')).toBe(600);
+    expect(defaultOf('trigger.hotkey', 'rate_limit')).toBe(60);
+    expect(defaultOf('trigger.app_launched', 'rate_limit')).toBe(60);
+    expect(defaultOf('trigger.schedule', 'rate_limit')).toBeUndefined();
+    expect(defaultOf('trigger.schedule', 'catch_up')).toBe(true);
   });
 });
