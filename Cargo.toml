@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/nodes", "crates/triggers", "crates/store", "src-tauri"]
+# Benchmarks build on their own (cd benches && cargo bench) so criterion never reaches CI or the app.
+exclude = ["benches"]
 
 [workspace.package]
 version = "0.1.0"
