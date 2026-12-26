@@ -133,8 +133,10 @@ See [TRIGGERS.md](TRIGGERS.md) for what triggers do.
 | `list_trigger_status` | `workflow_id?: string` | `TriggerStatus[]` | One entry per trigger node of every enabled workflow (or of one), sorted by workflow and node. Reflects every command that resolved before it. |
 
 `TriggerStatus.state` is `active`, `paused` (all automations are paused) or `error` (with
-`message`). `next_run_at` is set for schedules. `fired` and `skipped` count since the trigger was
-armed. A workflow that is disabled, or has only a manual trigger, has no entries.
+`message`; an `active` trigger can carry a `message` too, about the last run that could not be
+started or was dropped). `next_run_at` is set for schedules. `fired` and `skipped` count since the
+trigger was armed; `skipped` covers the overlap policy, a full line, a run that waited too long
+and a missed scheduled run that is set to be skipped. A workflow that is disabled, or has only a manual trigger, has no entries.
 
 ## Events
 

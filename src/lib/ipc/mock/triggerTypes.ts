@@ -28,9 +28,12 @@ const select = (...options: [value: string, label: string][]) => ({
 const out = (name: string, kind: string, description: string) => ({ name, kind, description });
 const whenMode = (mode: string) => ({ field: 'mode', equals: [mode] });
 
+/** What the safety limit of a trigger does when it is reached; `null` for no limit. */
+type Safety = { slows: number } | { switchesOff: number } | null;
+
 /** The guard-rail fields every trigger has, after its own fields. */
-function guarded(overlap: string, rate: number): ConfigField[] {
-  return [
+function guarded(overlap: string, safety: Safety): ConfigField[] {
+  const fields = [
     field(
       'overlap',
       'If the previous run is still going',
@@ -44,12 +47,22 @@ function guarded(overlap: string, rate: number): ConfigField[] {
         description: 'What happens when this trigger fires again before its last run has finished.',
       },
     ),
-    field('rate_limit', 'Safety limit (runs per minute)', integer(0, 100_000), {
-      default: rate,
-      description:
-        'If the trigger fires more often than this it is switched off with an error, which stops a workflow that keeps triggering itself. 0 turns this protection off.',
-    }),
   ];
+  if (safety === null) return fields;
+  fields.push(
+    'slows' in safety
+      ? field('rate_limit', 'Most runs per minute', integer(0, 100_000), {
+          default: safety.slows,
+          description:
+            'When more files than this arrive within a minute, the rest wait their turn; none is lost and the trigger stays on. This keeps a flood of files, or a workflow that keeps making files for itself, from taking over the computer. 0 means no limit.',
+        })
+      : field('rate_limit', 'Safety limit (runs per minute)', integer(0, 100_000), {
+          default: safety.switchesOff,
+          description:
+            'If the trigger fires more often than this it is switched off with an error, which stops a workflow that keeps triggering itself. 0 turns this protection off.',
+        }),
+  );
+  return fields;
 }
 
 function trigger(
@@ -105,7 +118,7 @@ export const MOCK_TRIGGER_TYPES: NodeMeta[] = [
         description:
           'Waits until the file has stopped growing and is no longer locked, so half-written downloads and copies do not start the workflow early.',
       }),
-      ...guarded('parallel', 120),
+      ...guarded('parallel', { slows: 600 }),
     ],
     output_fields: [
       out('path', 'string', 'Full path of the file.'),
@@ -138,10 +151,15 @@ export const MOCK_TRIGGER_TYPES: NodeMeta[] = [
         required: true,
         placeholder: '0 9 * * 1-5',
         description:
-          "minute hour day-of-month month day-of-week, in this computer's local time. An optional sixth field in front gives seconds. Runs missed while the computer was off or asleep are skipped.",
+          "minute hour day-of-month month day-of-week, in this computer's local time. An optional sixth field in front gives seconds.",
         show_when: whenMode('cron'),
       }),
-      ...guarded('skip', 60),
+      field('catch_up', 'Run once after a missed time', boolean, {
+        default: true,
+        description:
+          'When a run was missed because the computer was off or asleep, or the application was not running, run once as soon as possible. However many runs were missed, only one is made up for. Off: missed runs are skipped.',
+      }),
+      ...guarded('skip', null),
     ],
     output_fields: [
       out('scheduled_at', 'number', 'When the run was due (ms since 1970).'),
@@ -162,7 +180,7 @@ export const MOCK_TRIGGER_TYPES: NodeMeta[] = [
         description:
           'Modifiers (Ctrl, Alt, Shift, Super, CmdOrCtrl) and one key, joined with +. A shortcut another application already owns cannot be registered.',
       }),
-      ...guarded('skip', 60),
+      ...guarded('skip', { switchesOff: 60 }),
     ],
     output_fields: [
       out('shortcut', 'string', 'The shortcut that was pressed.'),
@@ -186,7 +204,7 @@ export const MOCK_TRIGGER_TYPES: NodeMeta[] = [
         description:
           'Starts: the first process with this name appears. Exits: the last one is gone.',
       }),
-      ...guarded('skip', 60),
+      ...guarded('skip', { switchesOff: 60 }),
     ],
     output_fields: [
       out('name', 'string', 'The program name that was configured.'),

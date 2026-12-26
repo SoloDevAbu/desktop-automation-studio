@@ -116,6 +116,39 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     automations_paused: false,
   };
 
+  /** When each interval schedule was armed, by workflow, node and period. */
+  const armedAt = new Map<string, number>();
+  const UNIT_MS: Record<string, number> = { seconds: 1000, minutes: 60_000, hours: 3_600_000 };
+
+  /** The next run of an interval schedule; the mock does not evaluate cron expressions. */
+  function nextRun(workflowId: string, node: Workflow['nodes'][number]): number | null {
+    if (node.type !== 'trigger.schedule' || (node.config.mode ?? 'interval') !== 'interval') {
+      return null;
+    }
+    const period = Number(node.config.every ?? 5) * (UNIT_MS[String(node.config.unit)] ?? 60_000);
+    if (!(period > 0)) return null;
+    const key = `${workflowId}/${node.id}/${period}`;
+    const start = armedAt.get(key) ?? now();
+    armedAt.set(key, start);
+    return start + (Math.floor((now() - start) / period) + 1) * period;
+  }
+
+  /** Why a trigger cannot be armed: a required setting is missing. */
+  function triggerProblem(node: Workflow['nodes'][number]): string | null {
+    const fields = metaById.get(node.type)?.config ?? [];
+    const valueOf = (key: string): unknown =>
+      node.config[key] ?? fields.find((field) => field.key === key)?.default ?? null;
+    for (const field of fields) {
+      const condition = field.show_when;
+      const shown = !condition || condition.equals.some((v) => v === valueOf(condition.field));
+      const value = node.config[field.key];
+      if (field.required && shown && (value === undefined || value === null || value === '')) {
+        return `${field.label} is required`;
+      }
+    }
+    return null;
+  }
+
   /** One entry per trigger node of the enabled workflows. The mock arms them but never fires. */
   function triggerStatus(): TriggerStatus[] {
     const result: TriggerStatus[] = [];
@@ -126,13 +159,15 @@ export function createMockBackend(options: MockOptions = {}): Backend {
       for (const node of workflow.nodes) {
         if (node.disabled || node.type === 'trigger.manual') continue;
         if (metaById.get(node.type)?.behavior !== 'trigger') continue;
+        const problem = triggerProblem(node);
+        const paused = background.automations_paused;
         result.push({
           workflow_id: id,
           node_id: node.id,
           type_id: node.type,
-          state: background.automations_paused ? 'paused' : 'active',
-          message: null,
-          next_run_at: null,
+          state: problem ? 'error' : paused ? 'paused' : 'active',
+          message: problem,
+          next_run_at: problem || paused ? null : nextRun(id, node),
           last_fired_at: null,
           fired: 0,
           skipped: 0,

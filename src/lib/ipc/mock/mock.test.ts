@@ -417,4 +417,42 @@ describe('mock backend: background', () => {
     await backend.deleteWorkflow('on');
     expect(seen.at(-1)!.triggers).toHaveLength(1);
   });
+
+  it('gives an interval schedule a next run and reports a trigger that cannot be armed', async () => {
+    let time = 1_000_000;
+    const backend = createMockBackend({ stepMs: 0, now: () => time });
+    await backend.saveWorkflow({
+      ...workflow(
+        [
+          node('clock', 'trigger.schedule', { every: 10, unit: 'minutes' }),
+          node('cron', 'trigger.schedule', { mode: 'cron', cron: '0 9 * * *' }),
+          node('watch', 'trigger.file_watch'),
+        ],
+        [],
+        'wf',
+      ),
+      enabled: true,
+    });
+    const status = await backend.listTriggerStatus('wf');
+    expect(status).toMatchObject([
+      { node_id: 'clock', state: 'active', message: null, next_run_at: 1_600_000 },
+      { node_id: 'cron', state: 'active', next_run_at: null },
+      { node_id: 'watch', state: 'error', message: 'Folder is required', next_run_at: null },
+    ]);
+
+    // The schedule keeps its rhythm as time passes.
+    time += 1_500_000;
+    expect((await backend.listTriggerStatus('wf'))[0]!.next_run_at).toBe(2_800_000);
+  });
+
+  it('mirrors the guard settings of the trigger types', async () => {
+    const types = await fast().listNodeTypes();
+    const defaultOf = (id: string, key: string) =>
+      types.find((meta) => meta.id === id)!.config.find((field) => field.key === key)?.default;
+    expect(defaultOf('trigger.file_watch', 'rate_limit')).toBe(600);
+    expect(defaultOf('trigger.hotkey', 'rate_limit')).toBe(60);
+    expect(defaultOf('trigger.app_launched', 'rate_limit')).toBe(60);
+    expect(defaultOf('trigger.schedule', 'rate_limit')).toBeUndefined();
+    expect(defaultOf('trigger.schedule', 'catch_up')).toBe(true);
+  });
 });
