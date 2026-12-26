@@ -4,25 +4,36 @@ import { useSyncExternalStore } from 'react';
 export type Route =
   | { page: 'workflows' }
   | { page: 'editor'; workflowId: string }
-  | { page: 'history' }
+  | { page: 'history'; executionId?: string; workflowId?: string }
   | { page: 'templates' }
   | { page: 'settings' };
 
 export type Section = 'workflows' | 'history' | 'templates' | 'settings';
 
 export function parseRoute(hash: string): Route {
-  const [first = '', second] = hash.replace(/^#\/?/, '').split('/');
+  const [path = '', query = ''] = hash.replace(/^#\/?/, '').split('?');
+  const [first = '', second] = path.split('/');
   if (first === 'workflows' && second) {
     return { page: 'editor', workflowId: decodeURIComponent(second) };
   }
-  if (first === 'history' || first === 'templates' || first === 'settings') return { page: first };
+  if (first === 'history') {
+    // `#/history/<execution>` opens one run, `?workflow=<id>` lists one workflow's runs.
+    const route: Route = { page: 'history' };
+    if (second) route.executionId = decodeURIComponent(second);
+    const workflowId = new URLSearchParams(query).get('workflow');
+    if (workflowId) route.workflowId = workflowId;
+    return route;
+  }
+  if (first === 'templates' || first === 'settings') return { page: first };
   return { page: 'workflows' };
 }
 
 export function routePath(route: Route): string {
-  return route.page === 'editor'
-    ? `#/workflows/${encodeURIComponent(route.workflowId)}`
-    : `#/${route.page}`;
+  if (route.page === 'editor') return `#/workflows/${encodeURIComponent(route.workflowId)}`;
+  if (route.page !== 'history') return `#/${route.page}`;
+  const execution = route.executionId ? `/${encodeURIComponent(route.executionId)}` : '';
+  const workflow = route.workflowId ? `?workflow=${encodeURIComponent(route.workflowId)}` : '';
+  return `#/history${execution}${workflow}`;
 }
 
 export function sectionOf(route: Route): Section {

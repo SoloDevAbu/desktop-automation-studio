@@ -3,21 +3,26 @@
 //! Async callers go through [`crate::Store`], which runs these on the blocking thread pool.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use das_core::{
     ExecutionEvent, ExecutionStatus, LogEntry, LogLevel, NodeRun, NodeStatus, Workflow, cap_json,
     cap_text, now_ms,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::error::{Result, StoreError};
 use crate::migrations;
 use crate::types::{
-    ExecutionDetail, ExecutionQuery, ExecutionSummary, RetentionPolicy, SearchResults,
-    WorkflowSummary,
+    ExecutionDetail, ExecutionQuery, ExecutionSummary, HistoryStats, RetentionPolicy,
+    SearchResults, WorkflowSummary,
 };
+
+/// Settings key of the history [`RetentionPolicy`].
+const RETENTION_KEY: &str = "history.retention";
 
 /// Pragmas applied to every connection.
 ///
@@ -402,19 +407,64 @@ impl Db {
     pub fn list_executions(&self, query: &ExecutionQuery) -> Result<Vec<ExecutionSummary>> {
         let limit = query.limit.unwrap_or(50).clamp(1, 500);
         let status = query.status.map(ExecutionStatus::as_str);
+        let search = query.search.as_deref().map(str::trim).unwrap_or_default();
+        let fts = fts_query(search);
+        if fts.is_none() && !search.is_empty() {
+            // Only punctuation: nothing can match.
+            return Ok(Vec::new());
+        }
+        let (join, matches) = if fts.is_some() {
+            (
+                "JOIN executions_fts f ON f.rowid = e.seq",
+                "AND executions_fts MATCH ?7",
+            )
+        } else {
+            ("", "AND ?7 IS NULL")
+        };
         let mut statement = self.conn.prepare_cached(&format!(
-            "{EXECUTION_SUMMARY}
+            "{EXECUTION_SUMMARY} {join}
              WHERE (?1 IS NULL OR e.workflow_id = ?1)
                AND (?2 IS NULL OR e.status = ?2)
                AND (?3 IS NULL OR e.seq < (SELECT seq FROM executions WHERE id = ?3))
+               AND (?4 IS NULL OR e.started_at >= ?4)
+               AND (?5 IS NULL OR e.started_at < ?5)
+               {matches}
              ORDER BY e.seq DESC
-             LIMIT ?4"
+             LIMIT ?6"
         ))?;
         let rows = statement.query_map(
-            params![query.workflow_id, status, query.before, limit],
+            params![
+                query.workflow_id,
+                status,
+                query.before,
+                query.started_after,
+                query.started_before,
+                limit,
+                fts
+            ],
             execution_summary,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How much history is stored.
+    pub fn history_stats(&self) -> Result<HistoryStats> {
+        let (count, oldest): (i64, Option<i64>) = self.conn.query_row(
+            "SELECT count(*), min(started_at) FROM executions",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let pages: i64 = self
+            .conn
+            .pragma_query_value(None, "page_count", |row| row.get(0))?;
+        let page_size: i64 = self
+            .conn
+            .pragma_query_value(None, "page_size", |row| row.get(0))?;
+        Ok(HistoryStats {
+            execution_count: u64::try_from(count).unwrap_or(0),
+            oldest_started_at: oldest,
+            database_bytes: u64::try_from(pages.saturating_mul(page_size)).unwrap_or(0),
+        })
     }
 
     /// One execution with its node records and log.
@@ -560,6 +610,61 @@ impl Db {
         Ok(())
     }
 
+    // --- settings -------------------------------------------------------------------------------
+
+    /// The file this database lives in; `None` for an in-memory database.
+    pub fn path(&self) -> Option<PathBuf> {
+        self.conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// Reads one setting. `None` when it was never set.
+    pub fn setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let text: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
+    }
+
+    /// Stores one setting as JSON, replacing the previous value.
+    pub fn set_setting<T: Serialize>(&mut self, key: &str, value: &T) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, serde_json::to_string(value)?],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets one setting, so that it reads as its default again. Returns whether it was set.
+    pub fn remove_setting(&mut self, key: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?
+            > 0)
+    }
+
+    /// The history retention policy the user chose, or the default. A stored value this build
+    /// cannot read (written by a newer build) also falls back to the default.
+    pub fn retention_policy(&self) -> Result<RetentionPolicy> {
+        match self.setting(RETENTION_KEY) {
+            Ok(policy) => Ok(policy.unwrap_or_default()),
+            Err(StoreError::Json(_)) => Ok(RetentionPolicy::default()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Stores the history retention policy. It takes effect at the next prune.
+    pub fn set_retention_policy(&mut self, policy: &RetentionPolicy) -> Result<()> {
+        policy.validate().map_err(StoreError::Invalid)?;
+        self.set_setting(RETENTION_KEY, policy)
+    }
+
     // --- search ---------------------------------------------------------------------------------
 
     /// Full-text search over workflows (name, description, node names and types) and history
@@ -695,12 +800,12 @@ mod tests {
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE name IN
                      ('workflows', 'executions', 'node_runs', 'logs', 'workflows_fts',
-                      'executions_fts')",
+                      'executions_fts', 'settings')",
                 [],
                 |row| row.get(0),
             )
             .expect("count");
-        assert_eq!(tables, 6);
+        assert_eq!(tables, 7);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::types::RetentionPolicy;
 enum Message {
     Event(ExecutionEvent),
     Flush(oneshot::Sender<()>),
+    Retention(RetentionPolicy),
 }
 
 /// An [`EventSink`] that persists events and then forwards them.
@@ -40,6 +41,11 @@ impl HistoryRecorder {
         Arc::new(Self { sender })
     }
 
+    /// Changes the retention policy applied to executions that finish from now on.
+    pub fn set_retention(&self, retention: RetentionPolicy) {
+        let _ = self.sender.send(Message::Retention(retention));
+    }
+
     /// Completes once every event emitted before this call has been written and forwarded.
     pub async fn flush(&self) {
         let (done, wait) = oneshot::channel();
@@ -59,7 +65,7 @@ impl EventSink for HistoryRecorder {
 async fn write_loop(
     mut receiver: mpsc::UnboundedReceiver<Message>,
     store: Store,
-    retention: RetentionPolicy,
+    mut retention: RetentionPolicy,
     downstream: Option<Arc<dyn EventSink>>,
 ) {
     while let Some(first) = receiver.recv().await {
@@ -70,6 +76,7 @@ async fn write_loop(
             match message {
                 Message::Event(event) => events.push(event),
                 Message::Flush(done) => flushes.push(done),
+                Message::Retention(next) => retention = next,
             }
             // Bound the batch so one transaction never grows without limit.
             next = if events.len() < 512 {

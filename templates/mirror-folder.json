@@ -1,0 +1,30 @@
+{
+  "name": "Copy a folder to a backup place",
+  "description": "Copies a folder with everything in it to another place, such as an external drive, replacing the previous copy. Set both folders first; the destination ends with a slash so the folder keeps its name. Trigger: manual; a schedule trigger keeps the copy up to date.",
+  "category": "Backup",
+  "nodes": [
+    { "id": "start", "type": "trigger.manual", "position": { "x": 0, "y": 0 } },
+    {
+      "id": "copy",
+      "type": "files.copy",
+      "name": "Copy the folder",
+      "config": {
+        "source": "/path/to/Documents",
+        "destination": "/path/to/Backups/",
+        "on_conflict": "overwrite"
+      },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": { "message": "Copied {{ input.source }} to {{ input.path }}" },
+      "position": { "x": 520, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->copy:in", "source": "start", "target": "copy" },
+    { "id": "copy:out->report:in", "source": "copy", "target": "report" }
+  ]
+}

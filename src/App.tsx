@@ -74,7 +74,9 @@ export function App() {
           {route.page === 'editor' && (
             <EditorPage key={route.workflowId} workflowId={route.workflowId} />
           )}
-          {route.page === 'history' && <HistoryPage />}
+          {route.page === 'history' && (
+            <HistoryPage executionId={route.executionId} workflowId={route.workflowId} />
+          )}
           {route.page === 'templates' && <TemplatesPage />}
           {route.page === 'settings' && <SettingsPage />}
         </Suspense>

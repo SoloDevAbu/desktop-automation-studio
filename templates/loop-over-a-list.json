@@ -1,0 +1,86 @@
+{
+  "name": "Loop over a list",
+  "description": "Goes through a list item by item and takes a different branch for big and small entries. A starting point for any \"for each file\" automation. Trigger: manual; swap in a folder-watch or schedule trigger and feed the loop its files.",
+  "category": "Getting started",
+  "nodes": [
+    {
+      "id": "start",
+      "type": "trigger.manual",
+      "config": {
+        "payload": {
+          "files": [
+            { "name": "holiday.mp4", "size": 734003200 },
+            { "name": "notes.txt", "size": 2048 },
+            { "name": "backup.zip", "size": 52428800 }
+          ]
+        }
+      },
+      "position": { "x": 0, "y": 80 }
+    },
+    {
+      "id": "each_file",
+      "type": "logic.loop",
+      "name": "For each file",
+      "config": { "items": "{{ input.files }}" },
+      "position": { "x": 260, "y": 80 }
+    },
+    {
+      "id": "is_large",
+      "type": "logic.if",
+      "name": "Larger than 10 MB?",
+      "config": { "condition": "item.size > 10 * 1024 * 1024" },
+      "position": { "x": 520, "y": 0 }
+    },
+    {
+      "id": "log_large",
+      "type": "util.log",
+      "name": "Report large file",
+      "config": {
+        "message": "{{ item.name }} is large ({{ round(item.size / 1048576) }} MB)",
+        "level": "warn"
+      },
+      "position": { "x": 780, "y": -60 }
+    },
+    {
+      "id": "log_small",
+      "type": "util.log",
+      "name": "Report small file",
+      "config": { "message": "{{ item.name }} is small" },
+      "position": { "x": 780, "y": 60 }
+    },
+    {
+      "id": "summary",
+      "type": "util.log",
+      "name": "Summary",
+      "config": { "message": "Checked {{ input.count }} files" },
+      "position": { "x": 520, "y": 200 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->each_file:in", "source": "start", "target": "each_file" },
+    {
+      "id": "each_file:item->is_large:in",
+      "source": "each_file",
+      "source_port": "item",
+      "target": "is_large"
+    },
+    {
+      "id": "is_large:true->log_large:in",
+      "source": "is_large",
+      "source_port": "true",
+      "target": "log_large"
+    },
+    {
+      "id": "is_large:false->log_small:in",
+      "source": "is_large",
+      "source_port": "false",
+      "target": "log_small"
+    },
+    {
+      "id": "each_file:done->summary:in",
+      "source": "each_file",
+      "source_port": "done",
+      "target": "summary"
+    }
+  ]
+}

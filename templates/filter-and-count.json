@@ -1,0 +1,47 @@
+{
+  "name": "Filter a list and count",
+  "description": "Keeps only the entries of a list that match a condition, remembers how many are left in a variable and reports it. Shows filters, variables and expressions working together. Trigger: manual, or any trigger that delivers a list.",
+  "category": "Getting started",
+  "nodes": [
+    {
+      "id": "start",
+      "type": "trigger.manual",
+      "config": {
+        "payload": {
+          "tasks": [
+            { "title": "Send invoice", "done": true },
+            { "title": "Back up photos", "done": false },
+            { "title": "Renew domain", "done": false }
+          ]
+        }
+      },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "open_tasks",
+      "type": "logic.filter",
+      "name": "Only open tasks",
+      "config": { "items": "{{ input.tasks }}", "condition": "!item.done" },
+      "position": { "x": 260, "y": 0 }
+    },
+    {
+      "id": "remember",
+      "type": "logic.set_variable",
+      "name": "Remember the count",
+      "config": { "name": "open_count", "value": "{{ len(input) }}" },
+      "position": { "x": 520, "y": 0 }
+    },
+    {
+      "id": "report",
+      "type": "util.log",
+      "name": "Report",
+      "config": { "message": "{{ vars.open_count }} tasks are still open" },
+      "position": { "x": 780, "y": 0 }
+    }
+  ],
+  "edges": [
+    { "id": "start:out->open_tasks:in", "source": "start", "target": "open_tasks" },
+    { "id": "open_tasks:out->remember:in", "source": "open_tasks", "target": "remember" },
+    { "id": "remember:out->report:in", "source": "remember", "target": "report" }
+  ]
+}

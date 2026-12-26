@@ -62,17 +62,20 @@ export function display(value: JsonValue | undefined): string {
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
+function length(value: JsonValue | undefined): number {
+  if (typeof value === 'string' || Array.isArray(value)) return value.length;
+  return value && typeof value === 'object' ? Object.keys(value).length : 0;
+}
+
 const FUNCTIONS: Record<string, (args: JsonValue[]) => JsonValue> = {
   upper: ([value]) => display(value).toUpperCase(),
   lower: ([value]) => display(value).toLowerCase(),
   trim: ([value]) => display(value).trim(),
-  length: ([value]) =>
-    typeof value === 'string' || Array.isArray(value)
-      ? value.length
-      : value && typeof value === 'object'
-        ? Object.keys(value).length
-        : 0,
+  // The engine calls it `len`; `length` is kept for workflows saved by earlier mocks.
+  len: ([value]) => length(value),
+  length: ([value]) => length(value),
   string: ([value]) => display(value),
+  round: ([value]) => Math.round(Number(value)),
   number: ([value]) => Number(value),
 };
 

@@ -3,6 +3,8 @@ import type { ConfigField, JsonValue, NodeMeta } from '../bindings/index.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Switch } from '../components/Switch.tsx';
 import { effectiveValue, hasTemplate, isFieldVisible } from '../lib/config.ts';
+import { ipc, isTauri } from '../lib/ipc/index.ts';
+import { pathPicks } from '../lib/pathPicks.ts';
 import type { NodeConfig } from '../lib/config.ts';
 import { ExpressionPicker } from './ExpressionPicker.tsx';
 import type { Suggestion } from './suggestions.ts';
@@ -150,7 +152,7 @@ function placeholderOf(field: ConfigField): string {
 
 function TextControl({ id, field, value, commit, ...rest }: ControlProps) {
   const multiline = (field.type === 'text' && field.multiline) || field.type === 'code';
-  return (
+  const input = (
     <TemplateInput
       {...rest}
       id={id}
@@ -169,6 +171,32 @@ function TextControl({ id, field, value, commit, ...rest }: ControlProps) {
           : placeholderOf(field)
       }
     />
+  );
+  // Native file dialogs exist only in the desktop app; in a browser the path is typed.
+  if (field.type !== 'path' || !isTauri()) return input;
+  return (
+    <div className="flex items-start gap-1">
+      <div className="min-w-0 flex-1">{input}</div>
+      {pathPicks(field.mode, field.for_writing, field.label).map((option) => (
+        <button
+          key={option.pick}
+          type="button"
+          className="btn"
+          aria-label={option.label}
+          onClick={() => {
+            void ipc
+              .pickPath(option.pick, typeof value === 'string' ? value : undefined)
+              .then((path) => {
+                if (path) commit(path);
+              })
+              // A dialog that fails to open leaves the field as it was.
+              .catch(() => undefined);
+          }}
+        >
+          {option.text}
+        </button>
+      ))}
+    </div>
   );
 }
 

@@ -62,6 +62,26 @@ pub struct ExecutionQuery {
     /// Only executions older than the one with this id (pass the last id of the previous page).
     #[serde(default)]
     pub before: Option<String>,
+    /// Only executions that started at or after this time (milliseconds since the Unix epoch).
+    #[serde(default)]
+    pub started_after: Option<i64>,
+    /// Only executions that started before this time.
+    #[serde(default)]
+    pub started_before: Option<i64>,
+    /// Full-text filter: every word must match, as a prefix, the workflow name, status, trigger,
+    /// a step name or an error text.
+    #[serde(default)]
+    pub search: Option<String>,
+}
+
+/// How much history is stored right now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HistoryStats {
+    pub execution_count: u64,
+    /// Start time of the oldest execution in history.
+    pub oldest_started_at: Option<i64>,
+    /// Size of the database file (workflows and history together), in bytes.
+    pub database_bytes: u64,
 }
 
 /// Full-text search results, best matches first for workflows and newest first for executions.
@@ -99,4 +119,18 @@ impl RetentionPolicy {
         max_per_workflow: None,
         max_total: None,
     };
+
+    /// Rejects limits of zero: they would delete every execution as soon as it finishes. Use
+    /// `None` to switch a rule off.
+    pub fn validate(&self) -> Result<(), String> {
+        let rules = [
+            ("the number of days", self.max_age_days),
+            ("the number of runs per workflow", self.max_per_workflow),
+            ("the total number of runs", self.max_total),
+        ];
+        match rules.iter().find(|(_, limit)| *limit == Some(0)) {
+            Some((what, _)) => Err(format!("{what} to keep must be at least 1")),
+            None => Ok(()),
+        }
+    }
 }

@@ -41,6 +41,12 @@ fn export_all(dir: &Path) {
         // Shell.
         crate::commands::AppInfo,
         crate::error::CommandError,
+        // Library and settings.
+        crate::library::templates::Template,
+        crate::library::commands::ImportResult,
+        crate::library::commands::PathPick,
+        crate::library::commands::AppSettings,
+        crate::library::commands::StorageInfo,
     );
 }
 

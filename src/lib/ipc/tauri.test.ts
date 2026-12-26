@@ -19,6 +19,8 @@ const workflow: Workflow = {
   variables: {},
 };
 
+const retention = { max_age_days: 7, max_per_workflow: null, max_total: 500 };
+
 describe('Tauri backend', () => {
   const backend = createTauriBackend();
 
@@ -41,11 +43,20 @@ describe('Tauri backend', () => {
     await backend.runWorkflow('wf1', { size: 1 });
     await backend.cancelExecution('ex1');
     await backend.listRunningExecutions();
-    await backend.listExecutions({ workflow_id: 'wf1', limit: 10 });
+    await backend.listExecutions({ workflow_id: 'wf1', limit: 10, search: 'fail' });
     await backend.getExecution('ex1');
     await backend.deleteExecution('ex1');
     await backend.clearHistory('wf1');
     await backend.search('demo', 5);
+    await backend.listTemplates();
+    await backend.createFromTemplate('filter-and-count', 'Mine');
+    await backend.exportWorkflow('wf1');
+    await backend.importWorkflow();
+    await backend.pickPath('new_file', 'C:/tmp/out.zip');
+    await backend.getSettings();
+    await backend.setRetention(retention);
+    await backend.storageInfo();
+    await backend.openDataFolder();
 
     expect(invoke.mock.calls).toEqual([
       ['list_node_types', undefined],
@@ -61,11 +72,20 @@ describe('Tauri backend', () => {
       ['run_workflow', { id: 'wf1', payload: { size: 1 } }],
       ['cancel_execution', { execution_id: 'ex1' }],
       ['list_running_executions', undefined],
-      ['list_executions', { query: { workflow_id: 'wf1', limit: 10 } }],
+      ['list_executions', { query: { workflow_id: 'wf1', limit: 10, search: 'fail' } }],
       ['get_execution', { execution_id: 'ex1' }],
       ['delete_execution', { execution_id: 'ex1' }],
       ['clear_history', { workflow_id: 'wf1' }],
       ['search', { query: 'demo', limit: 5 }],
+      ['list_templates', undefined],
+      ['create_from_template', { template_id: 'filter-and-count', name: 'Mine' }],
+      ['export_workflow', { id: 'wf1' }],
+      ['import_workflow', undefined],
+      ['pick_path', { pick: 'new_file', current: 'C:/tmp/out.zip' }],
+      ['get_settings', undefined],
+      ['set_retention', { retention }],
+      ['storage_info', undefined],
+      ['open_data_folder', undefined],
     ]);
   });
 

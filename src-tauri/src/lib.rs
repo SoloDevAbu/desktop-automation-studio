@@ -14,6 +14,7 @@ use tokio::runtime::Handle;
 mod bindings;
 pub mod commands;
 pub mod error;
+pub mod library;
 pub mod state;
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,7 @@ pub fn init<R: Runtime>(
 /// Generic over the runtime so tests can drive the real commands on the mock runtime.
 pub fn configure<R: Runtime>(builder: tauri::Builder<R>, handle: Handle) -> tauri::Builder<R> {
     builder
+        .plugin(tauri_plugin_dialog::init())
         .setup(move |app| init(app.handle(), &handle, None))
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -67,6 +69,15 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>, handle: Handle) -> taur
             commands::delete_execution,
             commands::clear_history,
             commands::search,
+            library::commands::list_templates,
+            library::commands::create_from_template,
+            library::commands::export_workflow,
+            library::commands::import_workflow,
+            library::commands::pick_path,
+            library::commands::get_settings,
+            library::commands::set_retention,
+            library::commands::storage_info,
+            library::commands::open_data_folder,
         ])
 }
 

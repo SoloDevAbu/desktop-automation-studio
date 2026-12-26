@@ -255,10 +255,12 @@ fn common_fields(meta: NodeMeta) -> NodeMeta {
 }
 
 fn destination_field(suffix: &str) -> ConfigField {
-    ConfigField::path("destination", "Save as", PathMode::Any).description(&format!(
-        "A file path, or a folder to keep the name. Empty saves next to the original as \
+    ConfigField::path("destination", "Save as", PathMode::Any)
+        .for_writing()
+        .description(&format!(
+            "A file path, or a folder to keep the name. Empty saves next to the original as \
          \"name{suffix}\". To replace the original, enter its own path and choose Overwrite."
-    ))
+        ))
 }
 
 fn quality_field(default: u8) -> ConfigField {

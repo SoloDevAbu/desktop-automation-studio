@@ -25,6 +25,7 @@ fn source_field(label: &str, mode: PathMode) -> ConfigField {
 
 fn destination_field() -> ConfigField {
     ConfigField::path("destination", "Destination", PathMode::Any)
+        .for_writing()
         .required()
         .description(
             "A folder (existing, or ending with a slash) keeps the original name; anything else \
@@ -863,7 +864,11 @@ impl Node for WriteText {
             NodeMeta::new("files.write_text", "Write text file", NodeCategory::Files)
                 .description("Writes text to a file (UTF-8), creating missing folders.")
                 .icon("file-pen")
-                .field(ConfigField::path("path", "File", PathMode::File).required())
+                .field(
+                    ConfigField::path("path", "File", PathMode::File)
+                        .for_writing()
+                        .required(),
+                )
                 .field(
                     ConfigField::multiline("content", "Content").placeholder("{{ input.stdout }}"),
                 )

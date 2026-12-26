@@ -16,4 +16,17 @@ limit?: number,
 /**
  * Only executions older than the one with this id (pass the last id of the previous page).
  */
-before?: string, };
+before?: string, 
+/**
+ * Only executions that started at or after this time (milliseconds since the Unix epoch).
+ */
+started_after?: number, 
+/**
+ * Only executions that started before this time.
+ */
+started_before?: number, 
+/**
+ * Full-text filter: every word must match, as a prefix, the workflow name, status, trigger,
+ * a step name or an error text.
+ */
+search?: string, };

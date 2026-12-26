@@ -234,11 +234,11 @@ export const MOCK_NODE_TYPES: NodeMeta[] = [
     config: [
       field(
         { key: 'source', label: 'Source', required: true, default: '{{ input.path }}' },
-        { type: 'path', mode: 'file' },
+        { type: 'path', mode: 'file', for_writing: false },
       ),
       field(
         { key: 'destination', label: 'Destination', required: true },
-        { type: 'path', mode: 'any' },
+        { type: 'path', mode: 'any', for_writing: true },
       ),
       field(
         { key: 'overwrite', label: 'Overwrite existing file', default: false },
@@ -300,7 +300,10 @@ export const MOCK_NODE_TYPES: NodeMeta[] = [
         { type: 'text', multiline: false },
       ),
       field({ key: 'args', label: 'Arguments' }, { type: 'list' }),
-      field({ key: 'cwd', label: 'Working folder' }, { type: 'path', mode: 'directory' }),
+      field(
+        { key: 'cwd', label: 'Working folder' },
+        { type: 'path', mode: 'directory', for_writing: false },
+      ),
     ],
     output_fields: [
       { name: 'exit_code', kind: 'number', description: 'Exit code of the command.' },

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Workflow, WorkflowSummary } from '../bindings/index.ts';
+import type { ImportResult, Workflow, WorkflowSummary } from '../bindings/index.ts';
 import { errorMessage, ipc } from '../lib/ipc/index.ts';
 
 interface WorkflowsState {
@@ -12,6 +12,10 @@ interface WorkflowsState {
   duplicate(id: string): Promise<void>;
   remove(id: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
+  /** Saves a workflow to a file the user chooses. Resolves with where, or `null` if cancelled. */
+  exportFile(id: string): Promise<string | null>;
+  /** Imports a workflow file the user chooses. Resolves with `null` if cancelled. */
+  importFile(): Promise<ImportResult | null>;
 }
 
 /** Replaces one summary in place, keeping the list order stable while the user works in it. */
@@ -52,5 +56,11 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
   async setEnabled(id, enabled) {
     const summary = await ipc.setWorkflowEnabled(id, enabled);
     set({ list: replace(get().list, summary) });
+  },
+  exportFile: (id) => ipc.exportWorkflow(id),
+  async importFile() {
+    const result = await ipc.importWorkflow();
+    if (result) await get().load();
+    return result;
   },
 }));

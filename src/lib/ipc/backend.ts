@@ -1,13 +1,19 @@
 import type {
   AppInfo,
+  AppSettings,
   ExecutionDetail,
   ExecutionEvent,
   ExecutionQuery,
   ExecutionSummary,
+  ImportResult,
   JsonValue,
   NodeMeta,
+  PathPick,
+  RetentionPolicy,
   RunningExecution,
   SearchResults,
+  StorageInfo,
+  Template,
   ValidationIssue,
   Workflow,
   WorkflowSummary,
@@ -43,6 +49,31 @@ export interface Backend {
   deleteExecution(executionId: string): Promise<void>;
   clearHistory(workflowId?: string): Promise<number>;
   search(query: string, limit?: number): Promise<SearchResults>;
+
+  listTemplates(): Promise<Template[]>;
+  /** Stores a new, disabled workflow made from a template. */
+  createFromTemplate(templateId: string, name?: string): Promise<Workflow>;
+  /**
+   * Lets the user choose where to save the workflow as a file and writes it. Resolves with the
+   * place it went to (a path; in a browser the downloaded file's name), or `null` if cancelled.
+   */
+  exportWorkflow(id: string): Promise<string | null>;
+  /**
+   * Lets the user choose a workflow file and imports it as a new, disabled workflow. Resolves
+   * with `null` if cancelled; rejects with `invalid` when the file cannot be read.
+   */
+  importWorkflow(): Promise<ImportResult | null>;
+  /**
+   * A native dialog for a `path` field: an existing file, a file to write (it need not exist) or
+   * a folder. `null` if cancelled or unavailable.
+   */
+  pickPath(pick: PathPick, current?: string): Promise<string | null>;
+
+  getSettings(): Promise<AppSettings>;
+  /** Stores the history retention policy and applies it. Resolves with how many runs it deleted. */
+  setRetention(retention: RetentionPolicy): Promise<number>;
+  storageInfo(): Promise<StorageInfo>;
+  openDataFolder(): Promise<void>;
 
   /** Subscribes to live execution progress. Call the returned function to unsubscribe. */
   onExecutionEvent(handler: ExecutionEventHandler): Promise<Unlisten>;
