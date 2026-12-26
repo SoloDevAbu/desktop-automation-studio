@@ -18,6 +18,7 @@ use ts_rs::TS;
 use crate::state::AppState;
 
 pub mod commands;
+pub mod memory;
 pub mod settings;
 pub mod tray_model;
 
@@ -123,6 +124,7 @@ impl Background {
         let emitter = app.clone();
         let options = ManagerOptions {
             hotkeys: seams.hotkeys,
+            memory: Some(Arc::new(memory::StoreMemory(state.store.clone()))),
             on_change: Some(Arc::new(move || {
                 emit_status(&emitter);
                 if let Some(background) = emitter.try_state::<Background>() {

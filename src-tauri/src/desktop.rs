@@ -150,8 +150,7 @@ fn second_launch(app: &AppHandle, args: &[String]) {
     if starts_in_background(args) {
         return;
     }
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || show_main_window(&handle));
+    show_main_window(app);
 }
 
 /// Tauri's setup hook for the desktop build.
@@ -192,14 +191,31 @@ pub fn setup(
     Ok(())
 }
 
-/// Shows the main window, creating it if it was closed. Main thread only.
+/// Shows the main window, creating it if it was closed. Callable from any thread.
+///
+/// The window is never built on the thread that asks: the tray and its menu call this from
+/// inside an event handler on the event loop, and building a webview there can deadlock on
+/// Windows (WebView2 waits for the very loop that is waiting for it).
 pub fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+    if focus_main_window(app) {
         return;
     }
+    let app = app.clone();
+    std::thread::spawn(move || create_main_window(&app));
+}
+
+/// Brings the main window forward. False if there is none.
+fn focus_main_window(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return false;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    true
+}
+
+fn create_main_window(app: &AppHandle) {
     let Some(config) = app
         .config()
         .app
@@ -213,6 +229,8 @@ pub fn show_main_window(app: &AppHandle) {
         Ok(window) => {
             let _ = window.set_focus();
         }
+        // Asked twice in quick succession: the first request made it.
+        Err(_) if focus_main_window(app) => {}
         Err(err) => eprintln!("cannot open the window: {err}"),
     }
 }

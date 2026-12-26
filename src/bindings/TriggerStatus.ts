@@ -26,7 +26,8 @@ last_fired_at: number | null,
  */
 fired: number, 
 /**
- * Events dropped since the trigger was armed: overlap policy, a full waiting line, or a
- * scheduled run missed while the computer was asleep.
+ * Events dropped since the trigger was armed: overlap policy, a full waiting line, a run
+ * that waited too long for a free slot, or a scheduled run that was missed and is set to
+ * be skipped.
  */
 skipped: number, };

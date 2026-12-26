@@ -741,3 +741,91 @@ fn a_folder_trigger_runs_its_workflow_and_shows_in_history() {
     assert_eq!(status[0].fired, 1);
     assert!(status[0].last_fired_at.is_some());
 }
+
+/// Review finding 1, end to end with the real file nodes: a workflow that copies every new file
+/// back into the folder it watches is recognised by what its steps report, and switched off.
+#[test]
+fn a_workflow_that_copies_into_its_own_folder_is_switched_off() {
+    let app = test_app();
+    let inbox = app.data_dir.join("loop");
+    std::fs::create_dir_all(&inbox).expect("creates the watched folder");
+
+    let mut wf = Workflow::new("Loop");
+    wf.id = "loop".into();
+    wf.enabled = true;
+    wf.nodes = vec![
+        NodeInstance::new("watch", "trigger.file_watch")
+            .with("path", inbox.to_string_lossy().to_string())
+            .with("debounce_ms", 0)
+            .with("wait_stable", false),
+        NodeInstance::new("copy", "files.copy")
+            .with("source", "{{ trigger.path }}")
+            .with(
+                "destination",
+                "{{ trigger.parent }}/{{ trigger.stem }}x.{{ trigger.extension }}",
+            ),
+    ];
+    wf.edges = vec![Edge::new("watch", "copy")];
+    app.invoke::<WorkflowSummary>("save_workflow", json!({ "workflow": wf }));
+    assert_eq!(
+        trigger_status(&app, Some("loop"))[0].state,
+        TriggerState::Active
+    );
+    std::fs::write(inbox.join("a.txt"), b"data").expect("writes the first file");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        let status = trigger_status(&app, Some("loop")).remove(0);
+        if status.state == TriggerState::Error {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the loop is never stopped: {status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let message = status.message.expect("says why");
+    assert!(message.contains("triggers itself"), "{message}");
+    // Generations 0 to 20 may run. A copy can fire before the manager has heard that the run
+    // which made it is over, so one or two more may have started by the time the chain is seen.
+    assert!((21..=23).contains(&status.fired), "{} runs", status.fired);
+    std::thread::sleep(Duration::from_millis(500));
+    let after = trigger_status(&app, Some("loop")).remove(0);
+    assert_eq!(
+        after.fired, status.fired,
+        "nothing runs once it is switched off"
+    );
+    let files = std::fs::read_dir(&inbox).expect("lists").count();
+    assert_eq!(files as u32, status.fired + 1, "a.txt and one copy per run");
+}
+
+/// Review finding 6: when a long schedule last ran is kept in the settings table, so it is
+/// still known after a restart, and is removed with the workflow.
+#[test]
+fn a_long_schedule_is_remembered_in_the_settings_table() {
+    use crate::background::memory::setting_key;
+    use crate::state::AppState;
+    use das_triggers::{ScheduleMark, TriggerKey};
+    use tauri::Manager;
+
+    let app = test_app();
+    app.invoke::<WorkflowSummary>("save_workflow", json!({ "workflow": hourly_workflow("h") }));
+    let status = trigger_status(&app, Some("h")).remove(0);
+    let next = status.next_run_at.expect("a schedule has a next run");
+
+    let key = setting_key(&TriggerKey::new("h", "clock"));
+    let store = app.app.state::<AppState>().store.clone();
+    let read = |store: &das_store::Store| {
+        let key = key.clone();
+        store
+            .call_blocking(move |db| db.setting::<ScheduleMark>(&key))
+            .expect("reads")
+    };
+    let mark = read(&store).expect("the schedule left a mark when it was armed");
+    assert_eq!(mark.at_ms + 3_600_000, next);
+
+    app.invoke::<()>("delete_workflow", json!({ "id": "h" }));
+    assert!(trigger_status(&app, Some("h")).is_empty());
+    assert_eq!(read(&store), None, "forgotten with the workflow");
+}
