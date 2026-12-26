@@ -779,10 +779,45 @@ fn a_workflow_that_copies_into_its_own_folder_is_switched_off() {
         if status.state == TriggerState::Error {
             break status;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the loop is never stopped: {status:?}"
-        );
+        if std::time::Instant::now() >= deadline {
+            // What the watcher and the steps reported, to tell why nothing was recognised.
+            let mut names: Vec<String> = std::fs::read_dir(&inbox)
+                .expect("lists")
+                .filter_map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
+                .collect();
+            names.sort_by_key(|name| name.len());
+            let history: Vec<ExecutionSummary> = app.invoke(
+                "list_executions",
+                json!({ "query": { "workflow_id": "loop", "limit": 500 } }),
+            );
+            let outputs: Vec<String> = history
+                .iter()
+                .rev()
+                .take(6)
+                .map(|run| {
+                    let detail: ExecutionDetail =
+                        app.invoke("get_execution", json!({ "execution_id": run.id }));
+                    detail
+                        .nodes
+                        .iter()
+                        .map(|node| {
+                            format!(
+                                "{}={} {}",
+                                node.node_id, node.output["path"], node.output["event"]
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                })
+                .collect();
+            panic!(
+                "the loop is never stopped: {status:?}\n{} files, shortest: {:?}\nfolder: {}\nfirst runs:\n{}",
+                names.len(),
+                names.iter().take(8).collect::<Vec<_>>(),
+                inbox.display(),
+                outputs.join("\n"),
+            );
+        }
         std::thread::sleep(Duration::from_millis(20));
     };
     let message = status.message.expect("says why");
