@@ -1,6 +1,6 @@
 [package]
 name = "das-triggers"
-description = "Workflow triggers (file watch, schedule, hotkey bridge, app launch, manual)."
+description = "Workflow triggers (file watch, schedule, hotkey bridge, app launch) and their guard rails."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -11,3 +11,19 @@ workspace = true
 
 [dependencies]
 das-core = { workspace = true }
+# Local time for cron schedules. `clock` reads the OS time zone; no time-zone database is bundled.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+croner = "5"
+# OS file events. The default features only add the macOS FSEvents backend, which is wanted.
+notify = "9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Process names for the app-launch trigger; nothing else of sysinfo is compiled.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+tokio = { workspace = true }
+ts-rs = { version = "12", features = ["serde-json-impl"] }
+
+[dev-dependencies]
+# Real time zones with daylight saving, for the cron tests only.
+chrono-tz = { version = "0.10", default-features = false }
+tempfile = "3"
